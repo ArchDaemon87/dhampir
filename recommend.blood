@@ -70,7 +70,7 @@ pub fn evaluate_fit(hw: HardwareProfile, m: ModelSpec) -> Recommendation {
     // Split GPU + CPU RAM (only applies to discrete GPUs)
     if !hw.unified_memory && vram > 0u64 && eff_ram >= m.min_ram_mb {
         let r_str = format_mem_gb(total_ram)
-        let tier = if eff_ram >= m.min_ram_mb + 4096u64 && vram + total_ram >= m.min_ram_mb + 6144u64 {
+        let tier = if eff_ram >= m.min_ram_mb + 4096u64 {
             FitTier.GoodFit
         } else {
             FitTier.TightFit
@@ -121,7 +121,9 @@ pub fn evaluate_fit(hw: HardwareProfile, m: ModelSpec) -> Recommendation {
     let req_vram = format_mem_gb(m.min_vram_mb)
     let req_ram = format_mem_gb(m.min_ram_mb)
     let have_ram = format_mem_gb(total_ram)
-    let have_desc = if vram > 0u64 {
+    let have_desc = if hw.unified_memory {
+        "$have_ram unified memory"
+    } else if vram > 0u64 {
         "$have_ram RAM and ${format_mem_gb(vram)} VRAM"
     } else {
         "$have_ram RAM"

@@ -171,16 +171,24 @@ pub fn extract_hf_repo_from_input(raw: str) -> str {
     if to_ascii_lower(mut_tail).starts_with("models/") {
         mut_tail = mut_tail[7u64..mut_tail.len()].clone()
     }
-    // Strip query/fragment, :quant suffix, or trailing whitespace
+    // Scan only valid repo/path bytes so pasted Markdown/prose punctuation like `)` `]` `,` stops cleanly
     let cut = mut_tail.len()
     let i: u64 = 0u64
     while i < cut {
         let b = mut_tail.byte(i)
-        if b == 63u8 || b == 35u8 || b == 58u8 || b <= 32u8 { // '?', '#', ':', whitespace
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8 || b == 47u8 || b == 37u8
+        if !ok {
             cut = i
             break
         }
         i = i + 1u64
+    }
+    // Strip trailing sentence punctuation '.'
+    while cut > 0u64 && mut_tail.byte(cut - 1u64) == 46u8 {
+        cut = cut - 1u64
     }
     sanitize_hf_repo(mut_tail[0u64..cut].clone())
 }
@@ -535,16 +543,13 @@ pub fn hf_fetch_repo_raw(repo: str) -> std.Option<str> needs { std.sys.Process }
     if trimmed.starts_with("{") { .Some(trimmed) } else { .None }
 }
 
-// Extracts each top-level `{...}` object inside a JSON array starting at or after `start`.
+// Extracts each top-level `{...}` object inside a JSON array starting at `start` (skipping whitespace only).
 // Tracks string escapes and nested braces so sibling objects never bleed fields into one another.
 fn extract_json_objects_in_array(raw: str, start: u64, max_items: u64) -> std.Vec<str> {
     let out = std.Vec.new<str>()
     let n = raw.len()
-    let i = start
-    while i < n && raw.byte(i) != 91u8 { // '['
-        i = i + 1u64
-    }
-    if i >= n {
+    let i = skip_json_ws(raw, start)
+    if i >= n || raw.byte(i) != 91u8 { // must start with '['
         return out
     }
     i = i + 1u64 // past '['
@@ -594,14 +599,127 @@ fn extract_json_objects_in_array(raw: str, start: u64, max_items: u64) -> std.Ve
     out
 }
 
+// Depth-1, string-aware lookup for a top-level field inside a JSON `{...}` object.
+fn find_top_level_json_value(obj: str, field: str) -> std.Option<u64> {
+    let n = obj.len()
+    let i = skip_json_ws(obj, 0u64)
+    if i >= n || obj.byte(i) != 123u8 { // '{'
+        return .None
+    }
+    i = i + 1u64
+    let depth: u64 = 1u64
+    let in_str = false
+    let esc = false
+    while i < n {
+        let b = obj.byte(i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if b == 92u8 {
+                esc = true
+            } else if b == 34u8 {
+                in_str = false
+            }
+            i = i + 1u64
+            continue
+        }
+        if b == 123u8 || b == 91u8 {
+            depth = depth + 1u64
+            i = i + 1u64
+            continue
+        }
+        if b == 125u8 || b == 93u8 {
+            if depth == 1u64 {
+                break
+            }
+            depth = depth - 1u64
+            i = i + 1u64
+            continue
+        }
+        if b == 34u8 {
+            if depth == 1u64 {
+                let key_opt = read_json_string_at(obj, i)
+                // Advance past the quoted string safely
+                i = i + 1u64
+                let k_esc = false
+                while i < n {
+                    let kb = obj.byte(i)
+                    if k_esc {
+                        k_esc = false
+                    } else if kb == 92u8 {
+                        k_esc = true
+                    } else if kb == 34u8 {
+                        i = i + 1u64
+                        break
+                    }
+                    i = i + 1u64
+                }
+                let after = skip_json_ws(obj, i)
+                if after < n && obj.byte(after) == 58u8 {
+                    let val_start = skip_json_ws(obj, after + 1u64)
+                    if key_opt is .Some(k) {
+                        if k == field {
+                            return .Some(val_start)
+                        }
+                    }
+                    i = val_start
+                    continue
+                }
+                i = after
+                continue
+            } else {
+                in_str = true
+            }
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+fn top_json_str(obj: str, field: str) -> str {
+    match find_top_level_json_value(obj, field) {
+        .Some(pos) => match read_json_string_at(obj, pos) {
+            .Some(v) => v,
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+fn top_json_u64(obj: str, field: str) -> u64 {
+    match find_top_level_json_value(obj, field) {
+        .Some(pos) => {
+            let digits = std.bytes.Bytes.new()
+            let i = pos
+            let n = obj.len()
+            while i < n {
+                let b = obj.byte(i)
+                if b >= 48u8 && b <= 57u8 {
+                    digits.push_byte(b)
+                    i = i + 1u64
+                } else {
+                    break
+                }
+            }
+            if digits.is_empty() { return 0u64 }
+            let txt = try { digits.to_str()? } catch { std.Malformed { .. } => return 0u64 }
+            try { std.num.parse_u64(txt)? } catch {
+                std.Malformed { .. } => 0u64,
+                std.Overflow { .. } => 0u64,
+            }
+        },
+        .None => 0u64,
+    }
+}
+
 pub fn parse_hf_search_json(raw: str) -> std.Vec<HfSearchItem> {
     let out = std.Vec.new<HfSearchItem>()
     let objs = extract_json_objects_in_array(raw, 0u64, 16u64)
     for obj in objs {
-        let id_val = json_str_field(obj, "id")
+        let id_val = top_json_str(obj, "id")
         if id_val.contains("/") {
-            let downloads = json_u64_field(obj, "downloads")
-            let likes = json_u64_field(obj, "likes")
+            let downloads = top_json_u64(obj, "downloads")
+            let likes = top_json_u64(obj, "likes")
             out.push(HfSearchItem { id: id_val, downloads, likes })
         }
     }
@@ -637,7 +755,7 @@ fn parse_shard_info(filename: str) -> (u64, u64) {
         b = b * 10u64 + (db - 48u8).to_u64()
         k = k + 1u64
     }
-    if b == 0u64 { (0u64, 0u64) } else { (a, b) }
+    if a == 0u64 || b == 0u64 || a > b { (0u64, 0u64) } else { (a, b) }
 }
 
 fn shard_group_prefix(filename: str) -> str {
@@ -649,25 +767,50 @@ fn shard_group_prefix(filename: str) -> str {
     }
 }
 
+fn is_quant_suffix_ok(s: str, start: u64) -> bool {
+    let n = s.len()
+    if start >= n || n - start > 8u64 {
+        return false
+    }
+    let prev_us = true
+    let i = start
+    while i < n {
+        let b = s.byte(i)
+        let is_alnum = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 122u8)
+        if is_alnum {
+            prev_us = false
+        } else if b == 95u8 && !prev_us && i + 1u64 < n {
+            prev_us = true
+        } else {
+            return false
+        }
+        i = i + 1u64
+    }
+    !prev_us
+}
+
 fn is_valid_quant_part(lo: str) -> bool {
-    if lo == "bf16" || lo == "f16" || lo == "f32" || lo == "mxfp4" {
+    if lo == "bf16" || lo == "f16" || lo == "fp16" || lo == "f32" || lo == "mxfp4" || lo == "mxfp4_moe" {
         return true
     }
-    // q[0-8] optionally followed by _[a-z0-9_]+
+    // q[0-8] or q[0-8]_[a-z0-9_]+
     if lo.len() >= 2u64 && lo.byte(0u64) == 113u8 && lo.byte(1u64) >= 48u8 && lo.byte(1u64) <= 56u8 {
-        if lo.len() == 2u64 || lo.byte(2u64) == 95u8 {
+        if lo.len() == 2u64 {
             return true
+        }
+        if lo.byte(2u64) == 95u8 {
+            return is_quant_suffix_ok(lo, 3u64)
         }
     }
     // iq[1-4]_[a-z0-9_]+
-    if lo.len() >= 4u64 && lo.byte(0u64) == 105u8 && lo.byte(1u64) == 113u8
+    if lo.len() >= 5u64 && lo.byte(0u64) == 105u8 && lo.byte(1u64) == 113u8
         && lo.byte(2u64) >= 49u8 && lo.byte(2u64) <= 52u8 && lo.byte(3u64) == 95u8 {
-        return true
+        return is_quant_suffix_ok(lo, 4u64)
     }
-    // tq[1-2]_0
-    if lo.len() >= 4u64 && lo.byte(0u64) == 116u8 && lo.byte(1u64) == 113u8
+    // tq[1-2]_[a-z0-9_]+
+    if lo.len() >= 5u64 && lo.byte(0u64) == 116u8 && lo.byte(1u64) == 113u8
         && (lo.byte(2u64) == 49u8 || lo.byte(2u64) == 50u8) && lo.byte(3u64) == 95u8 {
-        return true
+        return is_quant_suffix_ok(lo, 4u64)
     }
     false
 }
@@ -713,21 +856,39 @@ pub fn extract_quant_from_filename(filename: str) -> str {
             return p.clone()
         }
     }
+    // Fallback for underscore-delimited filenames like `Llama_3_8B_Q4_K_M.gguf`
+    let us_idx: u64 = 0u64
+    let bn = base.len()
+    while us_idx < bn {
+        if base.byte(us_idx) == 95u8 && us_idx + 1u64 < bn {
+            let tail = base[us_idx + 1u64..bn].clone()
+            if is_valid_quant_part(to_ascii_lower(tail)) {
+                return tail
+            }
+        }
+        us_idx = us_idx + 1u64
+    }
     ""
 }
 
 pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
     let out = std.Vec.new<HfFile>()
-    let sib_start = match find_json_value_start(raw, "siblings", 0u64) {
+    let sib_start = match find_top_level_json_value(raw, "siblings") {
         .Some(p) => p,
         .None => return out,
     }
-    let objs = extract_json_objects_in_array(raw, sib_start, 256u64)
+    let objs = extract_json_objects_in_array(raw, sib_start, 4096u64)
     for obj in objs {
-        let fname = json_str_field(obj, "rfilename")
+        let fname = top_json_str(obj, "rfilename")
         let lo = to_ascii_lower(fname)
         if lo.ends_with(".gguf") {
-            let size_bytes = json_u64_field(obj, "size")
+            let size_bytes = top_json_u64(obj, "size")
+            if size_bytes == 0u64 {
+                // Fallback to nested `lfs.size` when top-level `size` is absent or 0
+                if find_top_level_json_value(obj, "lfs") is .Some(lfs_pos) {
+                    size_bytes = json_u64_field(obj[lfs_pos..obj.len()].clone(), "size")
+                }
+            }
             if size_bytes > 50000000u64 {
                 let base_lo = to_ascii_lower(model_name_tail(fname))
                 let is_vision = base_lo.contains("mmproj")
@@ -807,7 +968,7 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
             let g_cnt: u64 = 0u64
             let g_tot = f.shard_total
             for f2 in files {
-                if f2.shard_total > 0u64 && shard_group_prefix(f2.filename) == pref {
+                if !f2.is_vision && !f2.is_draft && f2.shard_total > 0u64 && shard_group_prefix(f2.filename) == pref {
                     g_sum = g_sum + f2.size_bytes
                     g_cnt = g_cnt + 1u64
                 }
@@ -820,28 +981,32 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
         }
     }
 
-    let (tier, reason) = if saw_standalone {
+    let (tier, reason, unknown_size) = if saw_standalone {
         let (t, _, r) = evaluate_hf_file_fit(hw, pref_size)
-        (t, r)
+        (t, r, false)
     } else if best_shard_combined > 0u64 {
         let (t, _, r) = evaluate_hf_file_fit(hw, best_shard_combined)
         let comb_str = format_bytes_gb(best_shard_combined)
-        (t, "This model is split into $best_shard_total large shard files (~$comb_str combined). $r")
+        (t, "This model is split into $best_shard_total large shard files (~$comb_str combined). $r", false)
     } else {
         match estimate_hf_name_fit(hw, repo) {
             .Some((t, mode, est_b)) => {
                 let sz_s = format_bytes_gb(est_b)
-                (t, "Estimated ~$sz_s ($mode) from model name.")
+                (t, "Estimated ~$sz_s ($mode) from model name.", false)
             },
-            .None => (FitTier.TightFit, "Could not determine exact file size — check the repo on Hugging Face."),
+            .None => (FitTier.TightFit, "Could not determine exact file size — check the repo on Hugging Face.", true),
         }
     }
 
-    let verdict = match tier {
-        FitTier.GreatFit => "YES - GREAT FIT",
-        FitTier.GoodFit => "YES - GOOD FIT",
-        FitTier.TightFit => "MAYBE - TIGHT FIT",
-        FitTier.TooLarge => "NO - TOO LARGE",
+    let verdict = if unknown_size {
+        "CHECK FILE SIZE"
+    } else {
+        match tier {
+            FitTier.GreatFit => "YES - GREAT FIT",
+            FitTier.GoodFit => "YES - GOOD FIT",
+            FitTier.TightFit => "MAYBE - TIGHT FIT",
+            FitTier.TooLarge => "NO - TOO LARGE",
+        }
     }
 
     HfRepoReport {

@@ -248,7 +248,7 @@ fn handle_hf_info(raw_query: str) -> http.Response needs { std.sys.Process } {
     }
     match hf_fetch_repo_raw(repo) {
         .Some(body) => http.Response.text(200u16, body).with_content_type("application/json"),
-        .None => http.Response.error_json(404u16, "not_found", "Could not find that repo on Hugging Face."),
+        .None => http.Response.error_json(404u16, "not_found", "Could not inspect that repo on Hugging Face — check the link and your internet connection."),
     }
 }
 
@@ -278,13 +278,33 @@ pub struct WebPersonaSaveResp {
     soul_md: str,
 }
 
-fn is_allowed_local_origin(origin: str) -> bool {
+fn is_digits_only(s: str) -> bool {
+    if s.is_empty() || s.len() > 5u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn is_allowed_local_origin(origin: str) -> bool {
     let lo = to_ascii_lower(origin.trim())
-    lo.is_empty()
-        || lo == "http://127.0.0.1"
-        || lo.starts_with("http://127.0.0.1:")
-        || lo == "http://localhost"
-        || lo.starts_with("http://localhost:")
+    if lo == "http://127.0.0.1" || lo == "http://localhost" {
+        return true
+    }
+    if lo.starts_with("http://127.0.0.1:") {
+        return is_digits_only(lo[17u64..lo.len()].clone())
+    }
+    if lo.starts_with("http://localhost:") {
+        return is_digits_only(lo[17u64..lo.len()].clone())
+    }
+    false
 }
 
 fn check_post_csrf(req: http.Request) -> std.Option<http.Response> {
@@ -295,7 +315,8 @@ fn check_post_csrf(req: http.Request) -> std.Option<http.Response> {
     }
     match req.header("content-type") {
         .Some(ct) => {
-            if !to_ascii_lower(ct.trim()).starts_with("application/json") {
+            let lo = to_ascii_lower(ct.trim())
+            if !(lo == "application/json" || lo.starts_with("application/json;")) {
                 return .Some(http.Response.error_json(415u16, "unsupported_media_type", "Expected Content-Type: application/json."))
             }
         },

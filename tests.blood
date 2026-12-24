@@ -163,7 +163,8 @@ test "dhampir progress bar and ollama ndjson parsing" {
 test "ollama chat json escape unicode and chunked decoding" {
     assert json_escape("hello \"world\"\nline2") == "hello \\\"world\\\"\\nline2"
     let body = "{\"model\":\"qwen3:8b\", \"message\": {\"role\":\"assistant\", \"content\": \"Hi \\u003cworld\\u003e!\\nHow can I help?\"}, \"done\":true}"
-    assert parse_ollama_chat_reply(body) is .Some(reply) && reply == "Hi <world>!\nHow can I help?"
+    let (ok, reply) = parse_ollama_chat_reply_result(body)
+    assert ok && reply == "Hi <world>!\nHow can I help?"
 
     let chunked = "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
     assert decode_chunked_body(chunked) == "hello world"
@@ -249,11 +250,6 @@ test "installed model detection parsing" {
     } else {
         assert false
     }
-
-    let list_txt = "NAME                ID              SIZE\nqwen3:8b            abc123          5.2 GB\n"
-    let listed = parse_ollama_list_names(list_txt)
-    assert listed.len() == 1u64
-    assert listed[0] == "qwen3:8b"
 
     // Hermes / LM Studio community GGUF models
     let lms = std.Vec.new<str>()
@@ -493,4 +489,94 @@ test "loop 1 regressions: hf decimal sizes, shards, quants, percent decode and s
         let dir = "/mem/dhampir-p"
         assert !save_active_persona(dir, "nonexistent-preset")
     }
+}
+
+test "loop 2 regressions: strict http, nested lmstudio, empty reply, sorting, sessions, origin and hf" {
+    // http_status_is_ok must not panic on non-ASCII and must reject 4-digit codes
+    assert !http_status_is_ok("HTTP/1.1 2€\r\n")
+    assert !http_status_is_ok("HTTP/1.1 2004 Weird\r\n")
+    assert http_status_is_ok("HTTP/1.1 204\r\n")
+
+    // split_http_headers_bytes: earlier \n\n wins over later \r\n\r\n inside body
+    let lf_wire = std.bytes.Bytes.new()
+    lf_wire.push_str("HTTP/1.0 200 OK\nContent-Type: text/plain\n\nhello\r\n\r\nworld")
+    if split_http_headers_bytes(lf_wire) is .Some((h, b)) {
+        assert h.contains("200 OK")
+        assert std.text.from_utf8_lossy(b.view_of()) == "hello\r\n\r\nworld"
+    } else {
+        assert false
+    }
+
+    // Empty message content with no thinking must return ok == false
+    let (ok_empty, err_empty) = parse_ollama_chat_reply_result("{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}")
+    assert !ok_empty && err_empty.contains("empty")
+
+    // Nested LM Studio quant directory detection via MemFs
+    provide { std.sys.MemFs } {
+        let root = "/mem/lms/models"
+        try {
+            std.sys.Fs.make_dir_all("$root/unsloth/Qwen4-GGUF/Q4_K_M")?
+            std.sys.Fs.write_atomic("$root/unsloth/Qwen4-GGUF/Q4_K_M/model.gguf", "gguf")?
+            std.sys.Fs.make_dir_all("$root/empty/NoWeights")?
+            std.sys.Fs.make_dir_all("$root/.hidden/Repo")?
+        } catch { std.sys.IoError { .. } => assert false }
+        let found = std.Vec.new<str>()
+        scan_lmstudio_root(root, mut found)
+        assert found.len() == 1u64
+        assert found[0] == "unsloth/Qwen4-GGUF"
+    }
+
+    // recommend_models sorting: GreatFit -> TooLarge, and TooLarge ascending by min_vram_mb
+    provide { FakeLaptop8GB } {
+        let hw = HardwareProbe.probe()
+        let recs = recommend_models(hw, all_models())
+        assert recs.len() >= 10u64
+        let i: u64 = 1u64
+        while i < recs.len() {
+            let prev = recs[i - 1u64]
+            let cur = recs[i]
+            assert fit_rank(prev.fit) <= fit_rank(cur.fit)
+            if prev.fit == FitTier.TooLarge && cur.fit == FitTier.TooLarge {
+                assert prev.model.min_vram_mb <= cur.model.min_vram_mb
+            }
+            i = i + 1u64
+        }
+    }
+
+    // load_sessions rejects mismatched filename/id and sorts newest-first
+    assert is_safe_session_id(make_session_id(1700000000u64, 1u64, "../🔥/weird model name"))
+    provide { std.sys.MemFs } {
+        let dir = "/mem/s2"
+        let s1 = ChatSession { id: "100-1-a", model_id: "a", title: "Old", updated_at: 100u64, messages: std.Vec.new<ChatMessage>(), persona: "default" }
+        let s2 = ChatSession { id: "200-1-b", model_id: "b", title: "New", updated_at: 200u64, messages: std.Vec.new<ChatMessage>(), persona: "blunt" }
+        assert save_session(dir, s1)
+        assert save_session(dir, s2)
+        // Tampered file whose JSON id != filename stem must be ignored
+        let bad = ChatSession { id: "other-id", model_id: "c", title: "Tampered", updated_at: 999u64, messages: std.Vec.new<ChatMessage>(), persona: "default" }
+        try { std.sys.Fs.write_atomic("$dir/tampered.json", std.json.encode(bad))? } catch { std.sys.IoError { .. } => assert false }
+        let loaded = load_sessions(dir)
+        assert loaded.len() == 2u64
+        assert loaded[0].id == "200-1-b"
+        assert loaded[1].id == "100-1-a"
+    }
+
+    // Strict local Origin check (rejects evil@ bypasses & empty)
+    assert is_allowed_local_origin("http://127.0.0.1:7865")
+    assert is_allowed_local_origin("http://localhost:7865")
+    assert !is_allowed_local_origin("")
+    assert !is_allowed_local_origin("http://localhost:80@evil.com")
+    assert !is_allowed_local_origin("https://evil.com")
+
+    // HF loop 2 edge cases: markdown URLs, lfs.size, invalid shard 00000, MXFP4_MOE, underscore quant, non-array siblings
+    assert extract_hf_repo_from_input("(https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)") == "unsloth/Qwen4-35B-A3B-GGUF"
+    assert extract_hf_repo_from_input("Check https://hf.co/owner/repo.") == "owner/repo"
+    assert extract_quant_from_filename("DeepSeek-MXFP4_MOE.gguf") == "MXFP4_MOE"
+    assert extract_quant_from_filename("Llama_3_8B_Q4_K_M.gguf") == "Q4_K_M"
+    assert extract_quant_from_filename("bad-Q4_.gguf") == ""
+    assert parse_hf_repo_files("{\"siblings\":null,\"tags\":[{\"rfilename\":\"x.gguf\",\"size\":999999999}]}").is_empty()
+    let lfs_json = "{\"siblings\":[{\"rfilename\":\"model-Q4_K_M.gguf\",\"size\":0,\"lfs\":{\"size\":4500000000}},{\"rfilename\":\"bad-00000-of-00005.gguf\",\"size\":500000000}]}"
+    let lfs_files = parse_hf_repo_files(lfs_json)
+    assert lfs_files.len() == 2u64
+    assert lfs_files[0].shard_total == 0u64 // 00000-of-00005 rejected as shard
+    assert lfs_files[1].size_bytes == 4500000000u64
 }

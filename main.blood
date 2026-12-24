@@ -273,7 +273,7 @@ fn cmd_install(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process,
         say("Done! ${m.name} is ready in $bname.")
         0u8
     } else {
-        say("Install command did not succeed. Make sure $bname is installed and you are online.")
+        say_err("Install command did not succeed. Make sure $bname is installed and you are online.")
         1u8
     }
 }
@@ -348,7 +348,7 @@ fn cmd_run(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std
     if run_model_chat(backend, m) {
         0u8
     } else {
-        say("Could not start chat. Make sure ${m.name} is installed first.")
+        say_err("Could not start chat. Make sure ${m.name} is installed first.")
         1u8
     }
 }

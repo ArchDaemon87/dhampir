@@ -580,8 +580,9 @@ pub fn search_models(models: std.Vec<ModelSpec>, query: str) -> std.Vec<ModelSpe
         }
         return out
     }
-    // Match either the full phrase OR all whitespace-separated keywords across model fields.
-    let raw_words = q.split(" ")
+    // Match all whitespace-separated keywords (spaces, tabs, newlines) across model fields.
+    let norm = q.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    let raw_words = norm.split(" ")
     let words = std.Vec.new<str>()
     for rw in raw_words {
         let w = rw.trim()

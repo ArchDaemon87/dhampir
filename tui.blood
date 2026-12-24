@@ -316,24 +316,15 @@ fn sanitize_paste_text(raw: str, allow_newlines: bool) -> str {
     let n = raw.len()
     while i < n {
         let b = raw.byte(i)
-        if b == 13u8 { // '\r'
-            if allow_newlines {
-                // Skip \r before \n, else convert standalone \r to \n
-                if !(i + 1u64 < n && raw.byte(i + 1u64) == 10u8) {
-                    out.push_byte(10u8)
-                }
-            } else {
-                out.push_byte(32u8)
+        if b == 13u8 { // '\r' — skip when followed by '\n' so CRLF produces one newline/space
+            if !(i + 1u64 < n && raw.byte(i + 1u64) == 10u8) {
+                out.push_byte(if allow_newlines { 10u8 } else { 32u8 })
             }
         } else if b == 10u8 { // '\n'
-            if allow_newlines {
-                out.push_byte(10u8)
-            } else {
-                out.push_byte(32u8)
-            }
+            out.push_byte(if allow_newlines { 10u8 } else { 32u8 })
         } else if b == 9u8 { // '\t'
             out.push_byte(32u8)
-        } else if b >= 32u8 {
+        } else if b >= 32u8 && b != 127u8 {
             out.push_byte(b)
         }
         i = i + 1u64
@@ -400,9 +391,17 @@ fn estimate_wrapped_lines(text: str, width: u64) -> u64 {
     if lines == 0u64 { 1u64 } else { lines }
 }
 
+fn max_scroll_for(content_rows: u32, viewport_rows: u32) -> u32 {
+    if content_rows > viewport_rows {
+        content_rows - viewport_rows
+    } else {
+        0u32
+    }
+}
+
 fn chat_viewport_rows(term_rows: u16) -> u64 {
     let r = term_rows.to_u64()
-    if r > 20u64 { r - 18u64 } else { 5u64 }
+    if r > 22u64 { r - 20u64 } else { 5u64 }
 }
 
 fn estimate_chat_max_scroll(history: std.Vec<ChatMessage>, waiting_reply: bool, term_cols: u16, term_rows: u16) -> u32 {
@@ -424,10 +423,16 @@ fn estimate_chat_max_scroll(history: std.Vec<ChatMessage>, waiting_reply: bool, 
     }
 }
 
-fn scroll_offset_for_row(row: u32, term_rows: u16, max_scroll: u32) -> u32 {
-    let top: u32 = 4u32
+fn chat_scrollbar_bounds(term_rows: u16, has_status: bool, waiting_reply: bool) -> (u32, u32) {
+    let top: u32 = 9u32
     let r_total = term_rows.to_u32()
-    let bottom = if r_total > 6u32 { r_total - 5u32 } else { top + 1u32 }
+    let reserve: u32 = 8u32 + (if has_status { 2u32 } else { 0u32 }) + (if waiting_reply { 4u32 } else { 0u32 })
+    let bottom = if r_total > top + reserve { r_total - reserve } else { top + 1u32 }
+    (top, bottom)
+}
+
+fn scroll_offset_for_chat_row(row: u32, term_rows: u16, has_status: bool, waiting_reply: bool, max_scroll: u32) -> u32 {
+    let (top, bottom) = chat_scrollbar_bounds(term_rows, has_status, waiting_reply)
     if bottom <= top || max_scroll == 0u32 {
         return 0u32
     }
@@ -436,8 +441,126 @@ fn scroll_offset_for_row(row: u32, term_rows: u16, max_scroll: u32) -> u32 {
     ((clamped - top) * max_scroll) / span
 }
 
+fn scroll_offset_for_row(row: u32, term_rows: u16, max_scroll: u32) -> u32 {
+    scroll_offset_for_chat_row(row, term_rows, false, false, max_scroll)
+}
+
 fn clamp_scroll(val: u32, max_scroll: u32) -> u32 {
     if val > max_scroll { max_scroll } else { val }
+}
+
+fn screen_viewport_rows(term_rows: u16, chrome: u16) -> u32 {
+    if term_rows > chrome + 4u16 { (term_rows - chrome).to_u32() } else { 4u32 }
+}
+
+fn history_max_scroll(s: TuiState) -> u32 {
+    let content = (s.saved_sessions.len() * 3u64 + 2u64).to_u32()
+    let vh = screen_viewport_rows(s.term_rows, 11u16)
+    max_scroll_for(content, vh)
+}
+
+fn hf_card_rows(item_id: str, term_cols: u16) -> u32 {
+    let wrap_w = if term_cols > 14u16 { (term_cols - 12u16).to_u64() } else { 30u64 }
+    let sum_lines = estimate_wrapped_lines(summarize_from_name(item_id), wrap_w)
+    (3u64 + sum_lines + 1u64).to_u32()
+}
+
+fn hf_row_top(s: TuiState, target_idx: u64) -> (u32, u32) {
+    let y: u32 = 0u32
+    let i: u64 = 0u64
+    for item in s.hf_results {
+        let h = hf_card_rows(item.id, s.term_cols)
+        if i == target_idx {
+            return (y, h)
+        }
+        y = y + h
+        i = i + 1u64
+    }
+    (y, 5u32)
+}
+
+fn hf_max_scroll(s: TuiState) -> u32 {
+    let total: u32 = 0u32
+    for item in s.hf_results {
+        total = total + hf_card_rows(item.id, s.term_cols)
+    }
+    let vh = screen_viewport_rows(s.term_rows, 14u16)
+    max_scroll_for(total, vh)
+}
+
+fn check_files_start_row(rep: HfRepoReport, term_cols: u16) -> u32 {
+    let wrap_w = if term_cols > 14u16 { (term_cols - 12u16).to_u64() } else { 30u64 }
+    let rows: u64 = 2u64 // repo header + gap
+    rows = rows + estimate_wrapped_lines(rep.fit_reason, wrap_w) + 1u64
+    rows = rows + 2u64 + estimate_wrapped_lines(rep.summary, wrap_w) + 1u64
+    rows = rows + 2u64 // NAME BREAKDOWN header
+    for chip in decode_model_name(rep.repo) {
+        let line = "  [${chip.tok}] (${chip.kind}) - ${chip.desc}"
+        rows = rows + estimate_wrapped_lines(line, wrap_w) + 1u64
+    }
+    rows = rows + 2u64 // GGUF FILES FOUND header
+    rows.to_u32()
+}
+
+fn check_max_scroll(s: TuiState) -> u32 {
+    let vh = screen_viewport_rows(s.term_rows, 14u16)
+    match s.check_report {
+        .Some(rep) => {
+            let start_r = check_files_start_row(rep, s.term_cols)
+            let content = start_r + (rep.files.len() * 2u64 + 6u64).to_u32()
+            max_scroll_for(content, vh)
+        },
+        .None => 0u32,
+    }
+}
+
+fn soul_viewport_rows(term_rows: u16) -> u32 {
+    screen_viewport_rows(term_rows, 19u16)
+}
+
+fn soul_wrap_width(term_cols: u16) -> u64 {
+    let right_cols = (term_cols.to_u64() * 55u64) / 100u64
+    if right_cols > 10u64 { right_cols - 10u64 } else { 24u64 }
+}
+
+fn soul_max_scroll(s: TuiState) -> u32 {
+    if s.soul_md.is_empty() {
+        return 0u32
+    }
+    let lines = estimate_wrapped_lines(s.soul_md, soul_wrap_width(s.term_cols)).to_u32() + 1u32
+    max_scroll_for(lines, soul_viewport_rows(s.term_rows))
+}
+
+fn wiki_max_scroll(s: TuiState) -> u32 {
+    let wrap_w = if s.term_cols > 14u16 { (s.term_cols - 12u16).to_u64() } else { 30u64 }
+    let rows: u64 = 2u64
+    for c in decode_model_name(s.wiki_input) {
+        let line = "  [${c.tok}] (${c.kind}) — ${c.desc}"
+        rows = rows + estimate_wrapped_lines(line, wrap_w) + 1u64
+    }
+    rows = rows + 24u64
+    let vh = screen_viewport_rows(s.term_rows, 14u16)
+    max_scroll_for(rows.to_u32(), vh)
+}
+
+fn browse_detail_max_scroll(s: TuiState) -> u32 {
+    let right_cols = (s.term_cols.to_u64() * 52u64) / 100u64
+    let wrap_w = if right_cols > 10u64 { right_cols - 8u64 } else { 28u64 }
+    let (recs, _) = tui_ordered_recs(s)
+    if recs.is_empty() {
+        return 0u32
+    }
+    let idx = tui_clamp_index(s.selected_idx, recs.len())
+    let sel = recs[idx]
+    let m = sel.model
+    let rows: u64 = 4u64
+        + 2u64 + estimate_wrapped_lines(m.summary, wrap_w)
+        + 2u64 + estimate_wrapped_lines(m.best_for, wrap_w)
+        + 2u64 + estimate_wrapped_lines(m.tradeoff, wrap_w)
+        + 3u64 + estimate_wrapped_lines(sel.reason, wrap_w)
+        + 7u64 // source/install commands + buttons
+    let vh = screen_viewport_rows(s.term_rows, 12u16)
+    max_scroll_for(rows.to_u32(), vh)
 }
 
 fn draw_status_banner(s: TuiState, mut v: tui.View<TuiMsg>) {
@@ -576,23 +699,44 @@ fn upsert_saved_session(mut list: std.Vec<ChatSession>, move sess: ChatSession) 
 
 fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
     let (recs, _) = tui_ordered_recs(s)
-    if recs.len() > 0u64 {
+    let target_id: std.Option<str> = if recs.len() > 0u64 {
         let idx = tui_clamp_index(s.selected_idx, recs.len())
-        s.active_chat_gen = s.active_chat_gen + 1u64
-        s.chat_model_id = .Some(recs[idx].model.id.clone())
-        s.chat_session_id = ""
-        s.chat_persona = s.default_persona.clone()
-        s.chat_history.clear()
-        s.chat_scroll_y = 0u32
-        s.dragging_scrollbar = false
-        s.waiting_reply = false
-        s.screen = TuiScreen.Chat
-        s.chat_input = ""
-        s.chat_cursor = 0u64
-        s.status_msg = ""
-        tui.Action.Redraw
+        .Some(recs[idx].model.id.clone())
     } else {
-        tui.Action.None
+        // Fallback to first installed or first catalog model so clicking Chat nav never stalls
+        let all = all_models()
+        let picked: std.Option<str> = .None
+        for m in all {
+            if is_model_installed(m, s.installed_tags) {
+                picked = .Some(m.id.clone())
+                break
+            }
+        }
+        if picked.is_none() && all.len() > 0u64 {
+            picked = .Some(all[0].id.clone())
+        }
+        picked
+    }
+    match target_id {
+        .Some(mid) => {
+            s.active_chat_gen = s.active_chat_gen + 1u64
+            s.chat_model_id = .Some(mid)
+            s.chat_session_id = ""
+            s.chat_persona = s.default_persona.clone()
+            s.chat_history.clear()
+            s.chat_scroll_y = 0u32
+            s.dragging_scrollbar = false
+            s.waiting_reply = false
+            s.screen = TuiScreen.Chat
+            s.chat_input = ""
+            s.chat_cursor = 0u64
+            s.status_msg = ""
+            tui.Action.Redraw
+        },
+        .None => {
+            s.status_msg = "No models available to chat with."
+            tui.Action.Redraw
+        },
     }
 }
 
@@ -1170,7 +1314,7 @@ fn draw_hf_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             align: tui.Align.Center,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("/: Search | s: Load Top | j/k/Wheel: Move | Enter: Check Exact Files | Esc: Models", tui.TextOptions { foreground: t_muted() })
+            v.text("/: Search | s: Load Top | j/k: Move | PgUp/PgDn/Wheel: Scroll | Enter: Check Exact Files | Esc: Models", tui.TextOptions { foreground: t_muted() })
             if count > 0u64 {
                 action_pill(mut v, "btn_hf_inspect", "Check Exact Files (Enter)", true, TuiMsg.HfInspectSelected)
             }
@@ -1717,13 +1861,19 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                     }
                     s.chat_history.push(ChatMessage { role: "assistant", content: text })
                     s.chat_scroll_y = estimate_chat_max_scroll(s.chat_history, false, s.term_cols, s.term_rows)
-                    s.status_msg = if saved_ok { "Saved." } else { "Reply received (could not save to disk)." }
+                    if s.screen == TuiScreen.Chat {
+                        s.status_msg = if saved_ok { "Saved." } else { "Reply received (could not save to disk)." }
+                    }
                 } else {
                     // Pop the unanswered user message so failed Ollama calls never pollute chat history
                     if !s.chat_history.is_empty() && s.chat_history[s.chat_history.len() - 1u64].role == "user" {
                         try { let _ = s.chat_history.pop()? } catch { std.NotFound { .. } => () }
                     }
-                    s.status_msg = text
+                    let max_s = estimate_chat_max_scroll(s.chat_history, false, s.term_cols, s.term_rows)
+                    s.chat_scroll_y = clamp_scroll(s.chat_scroll_y, max_s)
+                    if s.screen == TuiScreen.Chat {
+                        s.status_msg = text
+                    }
                 }
             }
             tui.Action.Redraw
@@ -1865,6 +2015,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             if s.screen == TuiScreen.Personality && s.editing_soul {
                 let clean = sanitize_paste_text(pasted, true)
                 s.soul_md = "${s.soul_md}$clean"
+                s.soul_scroll_y = soul_max_scroll(s)
                 return tui.Action.Redraw
             }
             if s.screen == TuiScreen.CheckRun {
@@ -1877,20 +2028,32 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 }
                 return tui.Action.Redraw
             }
-            if s.screen == TuiScreen.HfHub && s.hf_typing {
-                let clean = sanitize_paste_text(pasted, false)
-                s.hf_query = "${s.hf_query}$clean"
+            if s.screen == TuiScreen.HfHub {
+                let clean = sanitize_paste_text(pasted, false).trim()
+                if s.hf_typing {
+                    s.hf_query = "${s.hf_query}$clean"
+                } else {
+                    s.hf_query = clean
+                    s.hf_typing = true
+                }
                 return tui.Action.Redraw
             }
-            if s.screen == TuiScreen.Wiki && s.wiki_typing {
+            if s.screen == TuiScreen.Wiki {
                 let clean = sanitize_paste_text(pasted, false).trim()
-                s.wiki_input = "${s.wiki_input}$clean"
+                if s.wiki_typing {
+                    s.wiki_input = "${s.wiki_input}$clean"
+                } else {
+                    s.wiki_input = clean
+                    s.wiki_typing = true
+                }
+                s.wiki_scroll_y = 0u32
                 return tui.Action.Redraw
             }
             if s.screen == TuiScreen.Browse && s.searching {
                 let clean = sanitize_paste_text(pasted, false)
                 s.search = "${s.search}$clean"
                 s.selected_idx = 0u64
+                s.browse_detail_scroll_y = 0u32
                 return tui.Action.Redraw
             }
             tui.Action.None
@@ -1980,21 +2143,22 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             if s.screen == TuiScreen.History {
                 if has_blocking_mods(mods) { return tui.Action.None }
                 let count = s.saved_sessions.len()
-                let max_h: u32 = (count * 3u64 + 2u64).to_u32()
+                let max_h = history_max_scroll(s)
+                let h_vis = screen_viewport_rows(s.term_rows, 11u16)
                 if code == terminal.KEY_ESCAPE || code == 113u32 || code == 81u32 {
                     return switch_to_screen(mut s, TuiScreen.Browse)
                 }
                 if code == 106u32 || code == terminal.KEY_DOWN {
                     if count > 0u64 && s.history_idx + 1u64 < count {
                         s.history_idx = s.history_idx + 1u64
-                        s.history_scroll_y = ensure_row_visible(s.history_scroll_y, (s.history_idx * 3u64 + 2u64).to_u32(), 3u32, vis_rows)
+                        s.history_scroll_y = clamp_scroll(ensure_row_visible(s.history_scroll_y, (s.history_idx * 3u64 + 2u64).to_u32(), 3u32, h_vis), max_h)
                     }
                     return tui.Action.Redraw
                 }
                 if code == 107u32 || code == terminal.KEY_UP {
                     if s.history_idx > 0u64 {
                         s.history_idx = s.history_idx - 1u64
-                        s.history_scroll_y = ensure_row_visible(s.history_scroll_y, (s.history_idx * 3u64 + 2u64).to_u32(), 3u32, vis_rows)
+                        s.history_scroll_y = clamp_scroll(ensure_row_visible(s.history_scroll_y, (s.history_idx * 3u64 + 2u64).to_u32(), 3u32, h_vis), max_h)
                     }
                     return tui.Action.Redraw
                 }
@@ -2037,21 +2201,24 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 }
                 if has_blocking_mods(mods) { return tui.Action.None }
                 let hcnt = s.hf_results.len()
-                let max_hf: u32 = (hcnt * 5u64 + 4u64).to_u32()
+                let max_hf = hf_max_scroll(s)
+                let hf_vis = screen_viewport_rows(s.term_rows, 14u16)
                 if code == terminal.KEY_ESCAPE || code == 113u32 || code == 81u32 { return switch_to_screen(mut s, TuiScreen.Browse) }
                 if code == 47u32 { s.hf_typing = true; return tui.Action.Redraw }
                 if code == 115u32 || code == 83u32 { return trigger_hf_search(mut s) }
                 if code == 106u32 || code == terminal.KEY_DOWN {
                     if hcnt > 0u64 && s.hf_idx + 1u64 < hcnt {
                         s.hf_idx = s.hf_idx + 1u64
-                        s.hf_scroll_y = ensure_row_visible(s.hf_scroll_y, (s.hf_idx * 5u64).to_u32(), 5u32, vis_rows)
+                        let (ry, rh) = hf_row_top(s, s.hf_idx)
+                        s.hf_scroll_y = clamp_scroll(ensure_row_visible(s.hf_scroll_y, ry, rh, hf_vis), max_hf)
                     }
                     return tui.Action.Redraw
                 }
                 if code == 107u32 || code == terminal.KEY_UP {
                     if s.hf_idx > 0u64 {
                         s.hf_idx = s.hf_idx - 1u64
-                        s.hf_scroll_y = ensure_row_visible(s.hf_scroll_y, (s.hf_idx * 5u64).to_u32(), 5u32, vis_rows)
+                        let (ry, rh) = hf_row_top(s, s.hf_idx)
+                        s.hf_scroll_y = clamp_scroll(ensure_row_visible(s.hf_scroll_y, ry, rh, hf_vis), max_hf)
                     }
                     return tui.Action.Redraw
                 }
@@ -2095,18 +2262,16 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                     return tui.Action.None
                 }
                 if has_blocking_mods(mods) { return tui.Action.None }
-                let max_chk: u32 = match s.check_report {
-                    .Some(rep) => (22u64 + rep.files.len() * 2u64).to_u32(),
-                    .None => 10u32,
-                }
+                let max_chk = check_max_scroll(s)
+                let chk_vis = screen_viewport_rows(s.term_rows, 14u16)
                 if code == terminal.KEY_ESCAPE || code == 113u32 || code == 81u32 { return switch_to_screen(mut s, TuiScreen.Browse) }
                 if code == 47u32 { s.check_typing = true; return tui.Action.Redraw }
                 if code == 106u32 || code == terminal.KEY_DOWN {
                     if s.check_report is .Some(rep) {
                         if rep.files.len() > 0u64 && s.check_file_idx + 1u64 < rep.files.len() {
                             s.check_file_idx = s.check_file_idx + 1u64
-                            let frow = (16u64 + s.check_file_idx * 2u64).to_u32()
-                            s.check_scroll_y = ensure_row_visible(s.check_scroll_y, frow, 2u32, vis_rows)
+                            let frow = check_files_start_row(rep, s.term_cols) + (s.check_file_idx * 2u64).to_u32()
+                            s.check_scroll_y = clamp_scroll(ensure_row_visible(s.check_scroll_y, frow, 2u32, chk_vis), max_chk)
                         } else {
                             s.check_scroll_y = clamp_scroll(s.check_scroll_y + 2u32, max_chk)
                         }
@@ -2114,12 +2279,14 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                     return tui.Action.Redraw
                 }
                 if code == 107u32 || code == terminal.KEY_UP {
-                    if s.check_file_idx > 0u64 {
-                        s.check_file_idx = s.check_file_idx - 1u64
-                        let frow = (16u64 + s.check_file_idx * 2u64).to_u32()
-                        s.check_scroll_y = ensure_row_visible(s.check_scroll_y, frow, 2u32, vis_rows)
-                    } else if s.check_scroll_y > 0u32 {
-                        s.check_scroll_y = if s.check_scroll_y > 2u32 { s.check_scroll_y - 2u32 } else { 0u32 }
+                    if s.check_report is .Some(rep) {
+                        if s.check_file_idx > 0u64 {
+                            s.check_file_idx = s.check_file_idx - 1u64
+                            let frow = check_files_start_row(rep, s.term_cols) + (s.check_file_idx * 2u64).to_u32()
+                            s.check_scroll_y = clamp_scroll(ensure_row_visible(s.check_scroll_y, frow, 2u32, chk_vis), max_chk)
+                        } else if s.check_scroll_y > 0u32 {
+                            s.check_scroll_y = if s.check_scroll_y > 2u32 { s.check_scroll_y - 2u32 } else { 0u32 }
+                        }
                     }
                     return tui.Action.Redraw
                 }
@@ -2150,12 +2317,12 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                     }
                     if is_enter_key(code) {
                         s.soul_md = append_unicode_char(s.soul_md, 10u32)
-                        let lines = estimate_wrapped_lines(s.soul_md, 45u64).to_u32()
-                        if lines > vis_rows { s.soul_scroll_y = lines - vis_rows + 2u32 }
+                        s.soul_scroll_y = soul_max_scroll(s)
                         return tui.Action.Redraw
                     }
                     if code == terminal.KEY_BACKSPACE {
                         s.soul_md = drop_last_char(s.soul_md)
+                        s.soul_scroll_y = clamp_scroll(s.soul_scroll_y, soul_max_scroll(s))
                         return tui.Action.Redraw
                     }
                     if code == terminal.KEY_PAGE_UP {
@@ -2163,12 +2330,12 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                         return tui.Action.Redraw
                     }
                     if code == terminal.KEY_PAGE_DOWN {
-                        let max_sm = estimate_wrapped_lines(s.soul_md, 45u64).to_u32()
-                        s.soul_scroll_y = clamp_scroll(s.soul_scroll_y + 4u32, max_sm)
+                        s.soul_scroll_y = clamp_scroll(s.soul_scroll_y + 4u32, soul_max_scroll(s))
                         return tui.Action.Redraw
                     }
                     if is_printable_key(mods, code) {
                         s.soul_md = append_unicode_char(s.soul_md, code)
+                        s.soul_scroll_y = soul_max_scroll(s)
                         return tui.Action.Redraw
                     }
                     return tui.Action.None
@@ -2193,8 +2360,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                     return tui.Action.Redraw
                 }
                 if code == terminal.KEY_PAGE_DOWN {
-                    let max_sm = estimate_wrapped_lines(s.soul_md, 45u64).to_u32()
-                    s.soul_scroll_y = clamp_scroll(s.soul_scroll_y + 4u32, max_sm)
+                    s.soul_scroll_y = clamp_scroll(s.soul_scroll_y + 4u32, soul_max_scroll(s))
                     return tui.Action.Redraw
                 }
                 return tui.Action.None
@@ -2203,14 +2369,14 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             // --- Wiki Screen ---
             if s.screen == TuiScreen.Wiki {
                 if s.wiki_typing {
-                    if is_ctrl_u { s.wiki_input = ""; return tui.Action.Redraw }
+                    if is_ctrl_u { s.wiki_input = ""; s.wiki_scroll_y = 0u32; return tui.Action.Redraw }
                     if code == terminal.KEY_ESCAPE || is_enter_key(code) { s.wiki_typing = false; return tui.Action.Redraw }
-                    if code == terminal.KEY_BACKSPACE { s.wiki_input = drop_last_char(s.wiki_input); return tui.Action.Redraw }
-                    if is_printable_key(mods, code) { s.wiki_input = append_unicode_char(s.wiki_input, code); return tui.Action.Redraw }
+                    if code == terminal.KEY_BACKSPACE { s.wiki_input = drop_last_char(s.wiki_input); s.wiki_scroll_y = 0u32; return tui.Action.Redraw }
+                    if is_printable_key(mods, code) { s.wiki_input = append_unicode_char(s.wiki_input, code); s.wiki_scroll_y = 0u32; return tui.Action.Redraw }
                     return tui.Action.None
                 }
                 if has_blocking_mods(mods) { return tui.Action.None }
-                let max_wiki: u32 = (decode_model_name(s.wiki_input).len() * 2u64 + 26u64).to_u32()
+                let max_wiki = wiki_max_scroll(s)
                 if code == terminal.KEY_ESCAPE || code == 113u32 || code == 81u32 { return switch_to_screen(mut s, TuiScreen.Browse) }
                 if code == 47u32 { s.wiki_typing = true; return tui.Action.Redraw }
                 if code == 49u32 { return on_msg(mut s, TuiMsg.WikiLoadExample { text: "gemma-4-12B-it-heretic-GGUF" }) }
@@ -2233,6 +2399,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 if is_ctrl_u {
                     s.search = ""
                     s.selected_idx = 0u64
+                    s.browse_detail_scroll_y = 0u32
                     return tui.Action.Redraw
                 }
                 if code == terminal.KEY_ESCAPE || is_enter_key(code) {
@@ -2243,11 +2410,13 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 if code == terminal.KEY_BACKSPACE {
                     s.search = drop_last_char(s.search)
                     s.selected_idx = 0u64
+                    s.browse_detail_scroll_y = 0u32
                     return tui.Action.Redraw
                 }
                 if is_printable_key(mods, code) {
                     s.search = append_unicode_char(s.search, code)
                     s.selected_idx = 0u64
+                    s.browse_detail_scroll_y = 0u32
                     return tui.Action.Redraw
                 }
                 return tui.Action.None
@@ -2260,6 +2429,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 if recs.len() > 0u64 && s.selected_idx + 1u64 < recs.len() {
                     s.selected_idx = s.selected_idx + 1u64
                     s.browse_detail_scroll_y = 0u32
+                    s.status_msg = ""
                 }
                 return tui.Action.Redraw
             }
@@ -2267,11 +2437,13 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 if s.selected_idx > 0u64 {
                     s.selected_idx = s.selected_idx - 1u64
                     s.browse_detail_scroll_y = 0u32
+                    s.status_msg = ""
                 }
                 return tui.Action.Redraw
             }
             if code == terminal.KEY_PAGE_DOWN {
-                s.browse_detail_scroll_y = clamp_scroll(s.browse_detail_scroll_y + 4u32, 30u32)
+                let max_bd = browse_detail_max_scroll(s)
+                s.browse_detail_scroll_y = clamp_scroll(s.browse_detail_scroll_y + 4u32, max_bd)
                 return tui.Action.Redraw
             }
             if code == terminal.KEY_PAGE_UP {
@@ -2291,19 +2463,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 if recs.len() > 0u64 {
                     let idx = tui_clamp_index(s.selected_idx, recs.len())
                     if is_model_installed(recs[idx].model, s.installed_tags) {
-                        s.active_chat_gen = s.active_chat_gen + 1u64
-                        s.chat_model_id = .Some(recs[idx].model.id.clone())
-                        s.chat_session_id = ""
-                        s.chat_persona = s.default_persona.clone()
-                        s.chat_history.clear()
-                        s.chat_scroll_y = 0u32
-                        s.dragging_scrollbar = false
-                        s.waiting_reply = false
-                        s.screen = TuiScreen.Chat
-                        s.chat_input = ""
-                        s.chat_cursor = 0u64
-                        s.status_msg = ""
-                        return tui.Action.Redraw
+                        return open_chat_for_selected(mut s)
                     }
                     if preferred_backend(s.backends).is_none() {
                         s.status_msg = "Install Ollama or LM Studio first, then press r to rescan."
@@ -2314,12 +2474,12 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 }
                 return tui.Action.None
             }
-            if code == 48u32 { s.active_cat = .None; s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
-            if code == 49u32 { s.active_cat = .Some(Category.Coding); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
-            if code == 50u32 { s.active_cat = .Some(Category.Research); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
-            if code == 51u32 { s.active_cat = .Some(Category.Companion); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
-            if code == 52u32 { s.active_cat = .Some(Category.Math); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
-            if code == 53u32 { s.active_cat = .Some(Category.General); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
+            if code == 48u32 { s.active_cat = .None; s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; s.status_msg = ""; return tui.Action.Redraw }
+            if code == 49u32 { s.active_cat = .Some(Category.Coding); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; s.status_msg = ""; return tui.Action.Redraw }
+            if code == 50u32 { s.active_cat = .Some(Category.Research); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; s.status_msg = ""; return tui.Action.Redraw }
+            if code == 51u32 { s.active_cat = .Some(Category.Companion); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; s.status_msg = ""; return tui.Action.Redraw }
+            if code == 52u32 { s.active_cat = .Some(Category.Math); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; s.status_msg = ""; return tui.Action.Redraw }
+            if code == 53u32 { s.active_cat = .Some(Category.General); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; s.status_msg = ""; return tui.Action.Redraw }
             tui.Action.None
         },
         terminal.Event.Resize { cols, rows, .. } => {
@@ -2327,12 +2487,18 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             s.term_rows = rows.to_u16()
             let max_s = estimate_chat_max_scroll(s.chat_history, s.waiting_reply, s.term_cols, s.term_rows)
             s.chat_scroll_y = clamp_scroll(s.chat_scroll_y, max_s)
+            s.history_scroll_y = clamp_scroll(s.history_scroll_y, history_max_scroll(s))
+            s.hf_scroll_y = clamp_scroll(s.hf_scroll_y, hf_max_scroll(s))
+            s.check_scroll_y = clamp_scroll(s.check_scroll_y, check_max_scroll(s))
+            s.soul_scroll_y = clamp_scroll(s.soul_scroll_y, soul_max_scroll(s))
+            s.wiki_scroll_y = clamp_scroll(s.wiki_scroll_y, wiki_max_scroll(s))
+            s.browse_detail_scroll_y = clamp_scroll(s.browse_detail_scroll_y, browse_detail_max_scroll(s))
             tui.Action.Redraw
         },
         terminal.Event.Mouse { kind, button, col, row, .. } => {
-            // Mouse wheel across all scrollable screens
+            // Mouse wheel across all scrollable screens (properly clamped)
             if s.screen == TuiScreen.Wiki {
-                let max_wiki: u32 = (decode_model_name(s.wiki_input).len() * 2u64 + 26u64).to_u32()
+                let max_wiki = wiki_max_scroll(s)
                 if kind == terminal.MOUSE_SCROLL_UP {
                     s.wiki_scroll_y = if s.wiki_scroll_y > 3u32 { s.wiki_scroll_y - 3u32 } else { 0u32 }
                     return tui.Action.Redraw
@@ -2344,7 +2510,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 return tui.Action.None
             }
             if s.screen == TuiScreen.History {
-                let max_h: u32 = (s.saved_sessions.len() * 3u64 + 2u64).to_u32()
+                let max_h = history_max_scroll(s)
                 if kind == terminal.MOUSE_SCROLL_UP {
                     s.history_scroll_y = if s.history_scroll_y > 3u32 { s.history_scroll_y - 3u32 } else { 0u32 }
                     return tui.Action.Redraw
@@ -2356,7 +2522,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 return tui.Action.None
             }
             if s.screen == TuiScreen.HfHub {
-                let max_hf: u32 = (s.hf_results.len() * 5u64 + 4u64).to_u32()
+                let max_hf = hf_max_scroll(s)
                 if kind == terminal.MOUSE_SCROLL_UP {
                     s.hf_scroll_y = if s.hf_scroll_y > 3u32 { s.hf_scroll_y - 3u32 } else { 0u32 }
                     return tui.Action.Redraw
@@ -2368,10 +2534,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 return tui.Action.None
             }
             if s.screen == TuiScreen.CheckRun {
-                let max_chk: u32 = match s.check_report {
-                    .Some(rep) => (22u64 + rep.files.len() * 2u64).to_u32(),
-                    .None => 10u32,
-                }
+                let max_chk = check_max_scroll(s)
                 if kind == terminal.MOUSE_SCROLL_UP {
                     s.check_scroll_y = if s.check_scroll_y > 3u32 { s.check_scroll_y - 3u32 } else { 0u32 }
                     return tui.Action.Redraw
@@ -2383,7 +2546,20 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 return tui.Action.None
             }
             if s.screen == TuiScreen.Personality {
-                let max_sm = estimate_wrapped_lines(s.soul_md, 45u64).to_u32()
+                let split_col = (s.term_cols.to_u32() * 45u32) / 100u32
+                if col < split_col {
+                    let count = all_persona_presets().len()
+                    if kind == terminal.MOUSE_SCROLL_UP && s.persona_idx > 0u64 {
+                        s.persona_idx = s.persona_idx - 1u64
+                        return tui.Action.Redraw
+                    }
+                    if kind == terminal.MOUSE_SCROLL_DOWN && count > 0u64 && s.persona_idx + 1u64 < count {
+                        s.persona_idx = s.persona_idx + 1u64
+                        return tui.Action.Redraw
+                    }
+                    return tui.Action.None
+                }
+                let max_sm = soul_max_scroll(s)
                 if kind == terminal.MOUSE_SCROLL_UP {
                     s.soul_scroll_y = if s.soul_scroll_y > 3u32 { s.soul_scroll_y - 3u32 } else { 0u32 }
                     return tui.Action.Redraw
@@ -2395,12 +2571,32 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 return tui.Action.None
             }
             if s.screen == TuiScreen.Browse {
+                let split_col = (s.term_cols.to_u32() * 48u32) / 100u32
+                if col < split_col {
+                    if kind == terminal.MOUSE_SCROLL_UP && s.selected_idx > 0u64 {
+                        s.selected_idx = s.selected_idx - 1u64
+                        s.browse_detail_scroll_y = 0u32
+                        s.status_msg = ""
+                        return tui.Action.Redraw
+                    }
+                    if kind == terminal.MOUSE_SCROLL_DOWN {
+                        let (recs, _) = tui_ordered_recs(s)
+                        if recs.len() > 0u64 && s.selected_idx + 1u64 < recs.len() {
+                            s.selected_idx = s.selected_idx + 1u64
+                            s.browse_detail_scroll_y = 0u32
+                            s.status_msg = ""
+                            return tui.Action.Redraw
+                        }
+                    }
+                    return tui.Action.None
+                }
+                let max_bd = browse_detail_max_scroll(s)
                 if kind == terminal.MOUSE_SCROLL_UP {
                     s.browse_detail_scroll_y = if s.browse_detail_scroll_y > 3u32 { s.browse_detail_scroll_y - 3u32 } else { 0u32 }
                     return tui.Action.Redraw
                 }
                 if kind == terminal.MOUSE_SCROLL_DOWN {
-                    s.browse_detail_scroll_y = clamp_scroll(s.browse_detail_scroll_y + 3u32, 30u32)
+                    s.browse_detail_scroll_y = clamp_scroll(s.browse_detail_scroll_y + 3u32, max_bd)
                     return tui.Action.Redraw
                 }
                 return tui.Action.None
@@ -2409,6 +2605,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 return tui.Action.None
             }
             let max_s = estimate_chat_max_scroll(s.chat_history, s.waiting_reply, s.term_cols, s.term_rows)
+            let has_st = !s.status_msg.is_empty()
             if kind == terminal.MOUSE_SCROLL_UP {
                 let step: u32 = 3u32
                 s.chat_scroll_y = if s.chat_scroll_y > step { s.chat_scroll_y - step } else { 0u32 }
@@ -2420,16 +2617,16 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             }
             if kind == terminal.MOUSE_PRESS && button == 0u8 {
                 let c_total = s.term_cols.to_u32()
-                let r_total = s.term_rows.to_u32()
-                if col + 3u32 >= c_total && row >= 4u32 && row + 5u32 <= r_total {
+                let (top, bottom) = chat_scrollbar_bounds(s.term_rows, has_st, s.waiting_reply)
+                if col + 3u32 >= c_total && row >= top && row <= bottom {
                     s.dragging_scrollbar = true
-                    s.chat_scroll_y = scroll_offset_for_row(row, s.term_rows, max_s)
+                    s.chat_scroll_y = scroll_offset_for_chat_row(row, s.term_rows, has_st, s.waiting_reply, max_s)
                     return tui.Action.Redraw
                 }
                 return tui.Action.None
             }
             if kind == terminal.MOUSE_DRAG && s.dragging_scrollbar {
-                s.chat_scroll_y = scroll_offset_for_row(row, s.term_rows, max_s)
+                s.chat_scroll_y = scroll_offset_for_chat_row(row, s.term_rows, has_st, s.waiting_reply, max_s)
                 return tui.Action.Redraw
             }
             if kind == terminal.MOUSE_RELEASE && s.dragging_scrollbar {
@@ -2687,6 +2884,11 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             std.tasks.Task.join_ok(move worker)
         }
         std.sync.Sink.release(move reply_sink)
+        // Drain any replies produced by the worker while leaving alt-screen so nothing is dropped
+        loop {
+            let pending_msg = try { rx_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+            let _ = on_msg(mut state, move pending_msg)
+        }
         std.sync.Channel.release(move req_ch)
         terminal.WakeChannel.close(move wch)
         std.sync.Channel.release(move rx_ch)

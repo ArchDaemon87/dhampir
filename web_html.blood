@@ -128,9 +128,10 @@ pub fn web_index_html() -> str {
     background: var(--surface); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
     border: 1px solid var(--border);
     box-shadow: 0 4px 18px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.04);
-    border-radius: var(--radius); padding: 13px 15px; cursor: pointer; transition: .15s;
+    border-radius: var(--radius); padding: 13px 15px; transition: .15s;
   }
-  .card:hover { background: var(--surface-hi); border-color: rgba(219,84,114,.5); }
+  #model-list .card[data-id] { cursor: pointer; }
+  #model-list .card[data-id]:hover { background: var(--surface-hi); border-color: rgba(219,84,114,.5); }
   .card.selected {
     background: var(--surface-hi); border-color: var(--accent);
     box-shadow: 0 0 0 1px var(--accent), 0 0 20px rgba(219,84,114,.18);
@@ -197,6 +198,7 @@ pub fn web_index_html() -> str {
   .chat-composer textarea { flex: 1; background: transparent; border: none; outline: none; resize: none; height: 46px; font-size: 14px; line-height: 1.4; }
   @media (max-width: 1620px) {
     .chat-composer, .hist-card { margin-right: 120px; }
+    #view-check, .detail, .soul-panel { padding-bottom: 130px; }
   }
   .card:focus-visible, .persona-row:focus-visible, .daphne-avatar:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px;
@@ -265,11 +267,6 @@ pub fn web_index_html() -> str {
   }
   .persona-select:focus { border-color: var(--accent); box-shadow: 0 0 10px rgba(219,84,114,.3); }
   .persona-select option { background: #181422; color: #f0eff6; }
-  @media (max-width: 900px) {
-    .persona-layout { grid-template-columns: 1fr; }
-    #view-personality { overflow-y: auto; }
-    .chat-composer, .hist-card { margin-right: 0; }
-  }
 
   /* Desktop-Pet Daphne (real transparent chibi sprites!) */
   .daphne-pet { position: fixed; right: 20px; bottom: 10px; display: flex; flex-direction: column; align-items: flex-end; z-index: 50; pointer-events: none; }
@@ -298,7 +295,11 @@ pub fn web_index_html() -> str {
 
   @media (max-width: 900px) {
     main, .view.active { flex-direction: column; }
-    .detail { width: 100%; max-width: 100%; }
+    .detail { width: 100%; max-width: 100%; padding-bottom: 18px; }
+    .persona-layout { grid-template-columns: 1fr; }
+    #view-personality { overflow-y: auto; }
+    .chat-composer, .hist-card { margin-right: 0; }
+    .daphne-pet { display: none; }
   }
 </style>
 </head>
@@ -515,8 +516,12 @@ const state = {
   busyCheck: false,
   busyRescan: false,
   installingModelId: null,
+  installingHfRepo: null,
+  checkedRepo: '',
+  installBubbleText: '',
   daphneMode: 'idle',
   daphneBubbleTimer: null,
+  daphneActTimer: null,
   tips: [
     'All your chats stay private and auto-save right on your computer!',
     'Not sure where to start? Try Qwen 3 8B or Qwen 2.5 Coder 7B.',
@@ -558,18 +563,29 @@ function effectiveDaphneMode() {
 }
 
 function setDaphne(mode, text) {
-  // Never downgrade an active sipping/thinking state to idle while another operation is still busy
-  const eff = mode === 'idle' ? effectiveDaphneMode() : mode;
+  // Priority: sipping (install) > thinking (chat/search/check/rescan) > idle
+  let eff = mode;
+  let shownText = text;
+  if (mode === 'idle') {
+    eff = effectiveDaphneMode();
+    if (eff === 'sipping' && !shownText) shownText = state.installBubbleText;
+  } else if (mode === 'thinking' && state.busyInstall) {
+    eff = 'sipping';
+    shownText = state.installBubbleText || text;
+  } else if (mode === 'sipping' && text) {
+    state.installBubbleText = text;
+  }
   state.daphneMode = eff;
   const av = $('#daphne-avatar');
   const bub = $('#daphne-bubble');
+  if (state.daphneActTimer) { clearTimeout(state.daphneActTimer); state.daphneActTimer = null; }
   av.classList.remove('mode-idle', 'mode-thinking', 'mode-sipping', 'thinking', 'sipping', 'act-hop', 'act-wiggle', 'act-tilt', 'act-bounce');
   av.classList.add('mode-' + (eff === 'thinking' || eff === 'sipping' ? eff : 'idle'));
   if (eff === 'thinking') av.classList.add('thinking');
   if (eff === 'sipping') av.classList.add('sipping');
   if (state.daphneBubbleTimer) { clearTimeout(state.daphneBubbleTimer); state.daphneBubbleTimer = null; }
-  if (text) {
-    bub.textContent = text;
+  if (shownText) {
+    bub.textContent = shownText;
     bub.classList.add('show');
     if (eff === 'idle') {
       state.daphneBubbleTimer = setTimeout(() => {
@@ -585,6 +601,7 @@ function triggerDaphneIdleAction(showQuip) {
   if (state.daphneMode !== 'idle') return;
   const av = $('#daphne-avatar');
   const act = state.idleActions[Math.floor(Math.random() * state.idleActions.length)];
+  if (state.daphneActTimer) { clearTimeout(state.daphneActTimer); state.daphneActTimer = null; }
   av.classList.remove('act-hop', 'act-wiggle', 'act-tilt', 'act-bounce');
   void av.offsetWidth; // restart animation
   av.classList.add(act);
@@ -598,7 +615,10 @@ function triggerDaphneIdleAction(showQuip) {
       if (state.daphneMode === 'idle') bub.classList.remove('show');
     }, 3200);
   }
-  setTimeout(() => av.classList.remove(act), 1150);
+  state.daphneActTimer = setTimeout(() => {
+    av.classList.remove(act);
+    state.daphneActTimer = null;
+  }, 1150);
 }
 
 setInterval(() => triggerDaphneIdleAction(true), 7500);
@@ -641,7 +661,10 @@ $('#model-search').addEventListener('input', (e) => {
 
 async function loadState() {
   const res = await fetch('/api/state');
-  state.data = await res.json();
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const next = await res.json();
+  if (!next || !Array.isArray(next.models)) throw new Error('Invalid state payload');
+  state.data = next;
   if (!state.selectedId && state.data.models.length) state.selectedId = state.data.models[0].id;
   if (!state.chatModelId && state.data.models.length) {
     const inst = state.data.models.find(m => m.installed);
@@ -764,6 +787,7 @@ function renderDetail() {
     state.chatMessages = [];
     syncChatPersonaSelect();
     $('#chat-status').textContent = '';
+    setDaphne('idle', '');
     switchTab('chat');
   });
   const instBtn = $('#btn-install');
@@ -787,10 +811,10 @@ async function installModel(m) {
   const timer = setInterval(() => {
     if (fakePct < 92) {
       fakePct += Math.max(1, Math.round((95 - fakePct) * 0.08));
-      if (state.selectedId === m.id) {
-        const pEl = $('#prog-pct'), fEl = $('#prog-fill');
-        if (pEl && fEl) { pEl.textContent = fakePct + '%'; fEl.style.width = fakePct + '%'; }
-      }
+    }
+    if (state.selectedId === m.id) {
+      const pEl = $('#prog-pct'), fEl = $('#prog-fill');
+      if (pEl && fEl) { pEl.textContent = fakePct + '%'; fEl.style.width = fakePct + '%'; }
     }
   }, 500);
 
@@ -802,7 +826,7 @@ async function installModel(m) {
     });
     const out = await res.json();
     clearInterval(timer);
-    if (out.ok) {
+    if (res.ok && out.ok) {
       if (state.selectedId === m.id) {
         if ($('#prog-pct')) $('#prog-pct').textContent = '100%';
         if ($('#prog-fill')) $('#prog-fill').style.width = '100%';
@@ -810,8 +834,9 @@ async function installModel(m) {
       }
       state.busyInstall = false;
       state.installingModelId = null;
+      state.installBubbleText = '';
       setDaphne('idle', `${m.name} is ready! Let's chat!`);
-      await loadState();
+      try { await loadState(); } catch (_) {}
       state.chatGen++;
       state.busyChat = false;
       state.chatModelId = m.id;
@@ -823,7 +848,7 @@ async function installModel(m) {
       switchTab('chat');
       return;
     } else {
-      const friendly = humanizeInstallError(out.error);
+      const friendly = humanizeInstallError(out.error || out.message);
       if (state.selectedId === m.id) {
         if ($('#prog-pct')) $('#prog-pct').textContent = '0%';
         if ($('#prog-fill')) $('#prog-fill').style.width = '0%';
@@ -831,6 +856,7 @@ async function installModel(m) {
       }
       state.busyInstall = false;
       state.installingModelId = null;
+      state.installBubbleText = '';
       setDaphne('idle', 'Install did not finish — check Ollama/LM Studio.');
     }
   } catch (e) {
@@ -840,17 +866,20 @@ async function installModel(m) {
     }
     state.busyInstall = false;
     state.installingModelId = null;
+    state.installBubbleText = '';
     setDaphne('idle', 'Could not reach Dhampir server.');
   } finally {
     state.busyInstall = false;
     state.installingModelId = null;
-    const b = $('#btn-install');
-    if (b) b.disabled = false;
+    state.installBubbleText = '';
+    if ($('#btn-install')) $('#btn-install').disabled = false;
+    $$('[data-hf-repo]').forEach(b => b.disabled = false);
   }
 }
 
 function renderChat() {
   const m = (state.data?.models || []).find(x => x.id === state.chatModelId);
+  const displayName = m ? m.name : (state.chatModelId || 'Model');
   $('#chat-model-name').textContent = m ? m.name : (state.chatModelId || 'Pick a model');
   $('#chat-model-origin').textContent = m ? `${m.creator} (${m.origin_country})` : '';
   const sendBtn = $('#btn-send');
@@ -862,10 +891,10 @@ function renderChat() {
   }
   box.innerHTML = state.chatMessages.map(msg => `
     <div class="msg ${msg.role === 'user' ? 'user' : 'assistant'}">
-      <div class="msg-who">${msg.role === 'user' ? 'You' : esc(m ? m.name : (state.chatModelId || 'Model'))}</div>
+      <div class="msg-who">${msg.role === 'user' ? 'You' : esc(displayName)}</div>
       <div>${esc(msg.content)}</div>
     </div>
-  `).join('') + (state.busyChat ? `<div class="msg assistant"><div class="msg-who">${esc(m ? m.name : 'Model')}</div><div style="color:var(--muted);font-style:italic;">Pondering...</div></div>` : '');
+  `).join('') + (state.busyChat ? `<div class="msg assistant"><div class="msg-who">${esc(displayName)}</div><div style="color:var(--muted);font-style:italic;">Pondering...</div></div>` : '');
   box.scrollTop = box.scrollHeight;
 }
 
@@ -893,10 +922,14 @@ async function sendChat() {
       })
     });
     const out = await res.json();
-    if (out.sessions && state.data) state.data.sessions = out.sessions;
+    if (out.sessions && state.data) {
+      state.data.sessions = out.sessions;
+      if ($('#view-history').classList.contains('active')) renderHistory();
+    }
     if (gen !== state.chatGen) return;
     if (!res.ok) {
       state.chatMessages.pop();
+      if (!$('#chat-input').value.trim()) $('#chat-input').value = text;
       $('#chat-status').textContent = out.message || out.error || 'Ollama returned an error.';
       state.busyChat = false;
       setDaphne('idle', 'Ollama could not reply — make sure this model is installed.');
@@ -910,13 +943,13 @@ async function sendChat() {
   } catch (e) {
     if (gen !== state.chatGen) return;
     state.chatMessages.pop();
+    if (!$('#chat-input').value.trim()) $('#chat-input').value = text;
     $('#chat-status').textContent = 'Could not reach Dhampir server.';
     state.busyChat = false;
     setDaphne('idle', 'Oops, lost connection to the server.');
   } finally {
     if (gen === state.chatGen) {
       state.busyChat = false;
-      setDaphne('idle', '');
       renderChat();
     }
   }
@@ -985,15 +1018,19 @@ function renderHistory() {
         body: JSON.stringify({ id })
       });
       const out = await res.json();
-      if (res.ok && out.sessions) {
+      if (res.ok && out.ok && out.sessions) {
         state.data.sessions = out.sessions;
         if (state.chatSessionId === id) {
           state.chatSessionId = '';
         }
+        renderHistory();
+      } else {
+        b.disabled = false;
+        setDaphne('idle', 'Could not delete that chat.');
       }
-      renderHistory();
     } catch (e) {
       b.disabled = false;
+      setDaphne('idle', 'Could not reach Dhampir server.');
     }
   }));
 }
@@ -1109,6 +1146,7 @@ async function runCompatibilityCheck(rawInput) {
     return;
   }
   const seq = ++state.checkSeq;
+  state.checkedRepo = repo;
   state.busyCheck = true;
   if ($('#btn-check-run')) $('#btn-check-run').disabled = true;
   $('#check-url').value = `https://huggingface.co/${repo}`;
@@ -1263,20 +1301,25 @@ function humanizeInstallError(raw) {
 async function installHfModel(repo, quant, fname) {
   if (state.busyInstall) return;
   state.busyInstall = true;
+  state.installingHfRepo = repo;
+  if ($('#btn-install')) $('#btn-install').disabled = true;
   $$('[data-hf-repo]').forEach(b => b.disabled = true);
-  const wrap = $('#hf-install-prog');
-  if (wrap) wrap.classList.add('show');
   const label = quant ? `${repo}:${quant}` : repo;
-  const sEl = $('#hf-prog-status'), pEl = $('#hf-prog-pct'), fEl = $('#hf-prog-fill');
-  if (sEl) sEl.textContent = `Downloading ${fname || label}...`;
-  if (pEl) pEl.textContent = '10%';
-  if (fEl) fEl.style.width = '10%';
+  if (state.checkedRepo === repo) {
+    const wrap = $('#hf-install-prog');
+    if (wrap) wrap.classList.add('show');
+    if ($('#hf-prog-status')) $('#hf-prog-status').textContent = `Downloading ${fname || label}...`;
+    if ($('#hf-prog-pct')) $('#hf-prog-pct').textContent = '10%';
+    if ($('#hf-prog-fill')) $('#hf-prog-fill').style.width = '10%';
+  }
   setDaphne('sipping', `*sip* Downloading ${label}...`);
 
   let fakePct = 10;
   const timer = setInterval(() => {
     if (fakePct < 92) {
       fakePct += Math.max(1, Math.round((95 - fakePct) * 0.08));
+    }
+    if (state.checkedRepo === repo) {
       const p = $('#hf-prog-pct'), f = $('#hf-prog-fill');
       if (p && f) { p.textContent = fakePct + '%'; f.style.width = fakePct + '%'; }
     }
@@ -1290,28 +1333,43 @@ async function installHfModel(repo, quant, fname) {
     });
     const out = await res.json();
     clearInterval(timer);
-    if (out.ok) {
-      if (pEl) pEl.textContent = '100%';
-      if (fEl) fEl.style.width = '100%';
-      if (sEl) sEl.textContent = `Installed ${label}! Ready in Ollama.`;
+    if (res.ok && out.ok) {
+      if (state.checkedRepo === repo) {
+        if ($('#hf-prog-pct')) $('#hf-prog-pct').textContent = '100%';
+        if ($('#hf-prog-fill')) $('#hf-prog-fill').style.width = '100%';
+        if ($('#hf-prog-status')) $('#hf-prog-status').textContent = `Installed ${label}! Ready to use.`;
+      }
       state.busyInstall = false;
+      state.installingHfRepo = null;
+      state.installBubbleText = '';
       setDaphne('idle', `Installed ${label}!`);
-      await loadState();
+      try { await loadState(); } catch (_) {}
     } else {
-      if (pEl) pEl.textContent = '0%';
-      if (fEl) fEl.style.width = '0%';
-      const friendly = humanizeInstallError(out.error);
-      if (sEl) sEl.textContent = friendly;
+      const friendly = humanizeInstallError(out.error || out.message);
+      if (state.checkedRepo === repo) {
+        if ($('#hf-prog-pct')) $('#hf-prog-pct').textContent = '0%';
+        if ($('#hf-prog-fill')) $('#hf-prog-fill').style.width = '0%';
+        if ($('#hf-prog-status')) $('#hf-prog-status').textContent = friendly;
+      }
       state.busyInstall = false;
+      state.installingHfRepo = null;
+      state.installBubbleText = '';
       setDaphne('idle', 'Download cancelled — try a standard Q4_K_M file or another model.');
     }
   } catch (e) {
     clearInterval(timer);
-    if (sEl) sEl.textContent = 'Could not reach Dhampir server.';
+    if (state.checkedRepo === repo && $('#hf-prog-status')) {
+      $('#hf-prog-status').textContent = 'Could not reach Dhampir server.';
+    }
     state.busyInstall = false;
+    state.installingHfRepo = null;
+    state.installBubbleText = '';
     setDaphne('idle', 'Lost connection to Dhampir server.');
   } finally {
     state.busyInstall = false;
+    state.installingHfRepo = null;
+    state.installBubbleText = '';
+    if ($('#btn-install')) $('#btn-install').disabled = false;
     $$('[data-hf-repo]').forEach(b => b.disabled = false);
   }
 }
@@ -1398,6 +1456,8 @@ $('#btn-rescan').addEventListener('click', async () => {
 // --- Personality Presets & SOUL.md ---
 let personaState = { active_preset: 'default', soul_md: '', presets: [] };
 let personaLoaded = false;
+let soulDirty = false;
+let personaSaveSeq = 0;
 
 const SOUL_TEMPLATE = `# Companion Chat
 
@@ -1431,10 +1491,11 @@ function renderPersonaList() {
   `).join('');
   const pickRow = (row) => {
     if (!personaLoaded) return;
+    const prev = personaState.active_preset;
     personaState.active_preset = row.dataset.preset;
     renderPersonaList();
     syncChatPersonaSelect();
-    savePersona();
+    savePersona(prev);
   };
   $$('[data-preset]').forEach(row => {
     row.addEventListener('click', () => pickRow(row));
@@ -1449,9 +1510,12 @@ async function loadPersona() {
     const res = await fetch('/api/persona');
     if (!res.ok) return;
     personaState = await res.json();
+    const firstLoad = !personaLoaded;
     personaLoaded = true;
     const ed = $('#soul-editor');
-    if (ed) ed.value = personaState.soul_md || '';
+    if (ed && (firstLoad || !soulDirty)) {
+      ed.value = personaState.soul_md || '';
+    }
     if ($('#btn-save-persona')) $('#btn-save-persona').disabled = false;
     renderPersonaList();
     syncChatPersonaSelect();
@@ -1459,13 +1523,15 @@ async function loadPersona() {
   } catch (e) {}
 }
 
-async function savePersona() {
+async function savePersona(prevPreset) {
   if (!personaLoaded) return;
+  const seq = ++personaSaveSeq;
   const ed = $('#soul-editor');
   const payload = {
     active_preset: personaState.active_preset || 'default',
     soul_md: ed ? ed.value : (personaState.soul_md || '')
   };
+  const st = $('#persona-status');
   try {
     const res = await fetch('/api/persona', {
       method: 'POST',
@@ -1473,29 +1539,53 @@ async function savePersona() {
       body: JSON.stringify(payload)
     });
     const out = await res.json();
-    if (res.ok) {
+    if (seq !== personaSaveSeq) return;
+    if (res.ok && out.ok) {
       personaState.active_preset = out.active_preset || payload.active_preset;
       personaState.soul_md = out.soul_md ?? payload.soul_md;
+      soulDirty = false;
+      renderPersonaList();
       syncChatPersonaSelect();
-    }
-    const st = $('#persona-status');
-    if (st) {
-      st.textContent = (res.ok && out.ok) ? 'Saved!' : 'Could not save.';
-      setTimeout(() => { if (st.textContent === 'Saved!') st.textContent = ''; }, 2500);
+      if (st) {
+        st.style.color = 'var(--great)';
+        st.textContent = 'Saved!';
+        setTimeout(() => { if (st.textContent === 'Saved!') st.textContent = ''; }, 2500);
+      }
+    } else {
+      if (prevPreset) {
+        personaState.active_preset = prevPreset;
+        renderPersonaList();
+        syncChatPersonaSelect();
+      }
+      if (st) {
+        st.style.color = 'var(--accent)';
+        st.textContent = out.message || 'Could not save.';
+      }
     }
   } catch (e) {
-    const st = $('#persona-status');
-    if (st) st.textContent = 'Save failed.';
+    if (seq !== personaSaveSeq) return;
+    if (prevPreset) {
+      personaState.active_preset = prevPreset;
+      renderPersonaList();
+      syncChatPersonaSelect();
+    }
+    if (st) {
+      st.style.color = 'var(--accent)';
+      st.textContent = 'Save failed.';
+    }
   }
 }
 
+if ($('#soul-editor')) {
+  $('#soul-editor').addEventListener('input', () => { soulDirty = true; });
+}
 if ($('#btn-save-persona')) {
   $('#btn-save-persona').disabled = true;
-  $('#btn-save-persona').addEventListener('click', savePersona);
+  $('#btn-save-persona').addEventListener('click', () => savePersona());
 }
 if ($('#btn-soul-template')) $('#btn-soul-template').addEventListener('click', () => {
   const ed = $('#soul-editor');
-  if (ed) ed.value = SOUL_TEMPLATE;
+  if (ed) { ed.value = SOUL_TEMPLATE; soulDirty = true; }
 });
 if ($('#chat-persona-select')) {
   $('#chat-persona-select').addEventListener('change', (e) => {
@@ -1509,7 +1599,13 @@ if ($('#chat-persona-select')) {
 
 (async function init() {
   await loadPersona();
-  await loadState();
+  try {
+    await loadState();
+  } catch (e) {
+    $('#hw-bar').innerHTML = '<span class="pill">Server unreachable</span>';
+    $('#model-list').innerHTML = '<div class="card"><div class="card-title">Could not load Dhampir state</div><div class="card-meta">Make sure the Dhampir web server is still running in your terminal, then click Rescan Hardware.</div></div>';
+    setDaphne('idle', 'Could not reach the Dhampir server.');
+  }
 })();
 </script>
 </body>
