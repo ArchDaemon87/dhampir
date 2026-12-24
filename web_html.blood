@@ -528,7 +528,8 @@ function renderDetail() {
     <div>
       <div class="sec-label">Install commands</div>
       <div class="code-box" style="margin-bottom:6px;">ollama pull ${esc(m.ollama_tag)}</div>
-      <div class="code-box">lms get ${esc(m.lmstudio_id)}</div>
+      <div class="code-box" style="margin-bottom:6px;">lms get ${esc(m.lmstudio_id)}</div>
+      <div class="code-box">ollama run hf.co/${esc(m.huggingface_id)}</div>
     </div>
     <div class="prog-wrap" id="install-prog">
       <div class="prog-row"><span id="prog-status">Preparing...</span><strong id="prog-pct">0%</strong></div>

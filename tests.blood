@@ -252,4 +252,22 @@ test "installed model detection parsing" {
     let listed = parse_ollama_list_names(list_txt)
     assert listed.len() == 1u64
     assert listed[0] == "qwen3:8b"
+
+    // Hermes / LM Studio community GGUF models
+    let lms = std.Vec.new<str>()
+    lms.push("mradermacher/MN-12B-Mag-Mell-R1-GGUF")
+    lms.push("mistralai/Ministral-3-14B-Instruct-2512-GGUF")
+    if find_model("mn-12b-mag-mell-r1") is .Some(m) {
+        assert is_model_installed(m, lms)
+    } else {
+        assert false
+    }
+    if find_model("ministral-3-14b") is .Some(m) {
+        assert is_model_installed(m, lms)
+    } else {
+        assert false
+    }
+    assert find_model("mn-violet-lotus-12b").is_some()
+    assert find_model("gemma-4-12b-heretic").is_some()
+    assert find_model("qwen4-35b-a3b").is_some()
 }

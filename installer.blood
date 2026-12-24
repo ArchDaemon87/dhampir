@@ -122,23 +122,62 @@ fn normalize_tag_cmp(s: str) -> str {
     }
 }
 
+fn strip_quant_suffix(s: str) -> str {
+    let colon: std.Option<u64> = try { .Some(s.find(":")?) } catch { std.NotFound { .. } => .None }
+    match colon {
+        .Some(pos) => s[0u64..pos].clone(),
+        .None => s.clone(),
+    }
+}
+
 pub fn is_model_installed(m: ModelSpec, installed: std.Vec<str>) -> bool {
     let want_tag = normalize_tag_cmp(m.ollama_tag)
+    let want_tag_base = strip_quant_suffix(want_tag)
     let want_id = normalize_tag_cmp(m.id)
     let want_lms = normalize_tag_cmp(m.lmstudio_id)
+    let want_hf = normalize_tag_cmp(m.huggingface_id)
     for item in installed {
         let got = normalize_tag_cmp(item)
-        if got == want_tag || got == want_id || got == want_lms {
+        let got_base = strip_quant_suffix(got)
+        if got == want_tag || got == want_id || got == want_lms || got == want_hf {
+            return true
+        }
+        // Match HF/Ollama quant tags like `hf.co/user/repo:Q4_K_M` vs `user/repo`
+        if want_tag_base.starts_with("hf.co/") && (got_base == want_tag_base || got == want_lms) {
             return true
         }
     }
     false
 }
 
-// Queries Ollama's local /api/tags endpoint if running (never blocks on cold start).
-pub fn detect_installed_models() -> std.Vec<str> needs { std.sys.Net } {
+// Scans `~/.lmstudio/models/<author>/<repo>` so models downloaded via LM Studio/Hermes
+// automatically appear under Installed too.
+pub fn scan_lmstudio_models_dir() -> std.Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out = std.Vec.new<str>()
+    let home = match std.sys.Env.var("HOME") {
+        .Some(h) => h,
+        .None => return out,
+    }
+    let root = "$home/.lmstudio/models"
+    let authors = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return out }
+    for author in authors {
+        let adir = "$root/${author.name}"
+        let repos = try { std.sys.Fs.list(adir)? } catch { std.sys.IoError { .. } => continue }
+        for repo in repos {
+            let entry = "${author.name}/${repo.name}"
+            if !out.contains(entry) {
+                out.push(entry)
+            }
+        }
+    }
+    out
+}
+
+// Queries Ollama's local /api/tags endpoint if running AND checks ~/.lmstudio/models.
+pub fn detect_installed_models() -> std.Vec<str> needs { std.sys.Net, std.sys.Env, std.sys.Fs } {
+    let out = scan_lmstudio_models_dir()
     let fd = try { std.sys.Net.connect(ollama_addr(), .None)? } catch {
-        std.sys.IoError { .. } => return std.Vec.new<str>(),
+        std.sys.IoError { .. } => return out,
     }
     defer std.sys.Net.close_quiet(move fd)
 
@@ -150,7 +189,7 @@ pub fn detect_installed_models() -> std.Vec<str> needs { std.sys.Net } {
         std.sys.IoError { .. } => false,
     }
     if !sent {
-        return std.Vec.new<str>()
+        return out
     }
     let chunk = std.bytes.Bytes.with_capacity(4096u64)
     let resp = std.bytes.Bytes.new()
@@ -162,7 +201,7 @@ pub fn detect_installed_models() -> std.Vec<str> needs { std.sys.Net } {
         }
         resp.push_bytes(chunk.view_of())
     }
-    let raw = try { resp.to_str()? } catch { std.Malformed { .. } => return std.Vec.new<str>() }
+    let raw = try { resp.to_str()? } catch { std.Malformed { .. } => return out }
     let (headers, raw_body) = match split_http_headers(raw) {
         .Some(pair) => pair,
         .None => ("", raw.clone()),
@@ -172,7 +211,12 @@ pub fn detect_installed_models() -> std.Vec<str> needs { std.sys.Net } {
     } else {
         raw_body
     }
-    parse_ollama_tags_json(body)
+    for name in parse_ollama_tags_json(body) {
+        if !out.contains(name) {
+            out.push(name.clone())
+        }
+    }
+    out
 }
 
 pub fn format_install_command(b: Backend, m: ModelSpec) -> str {
