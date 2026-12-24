@@ -60,6 +60,7 @@ pub struct TuiState {
     dragging_scrollbar: bool,
     term_cols: u16,
     term_rows: u16,
+    think_frame: u64,
     waiting_reply: bool,
     pending_chat_req: std.Option<ChatRequest>,
     saved_sessions: std.Vec<ChatSession>,
@@ -396,7 +397,7 @@ fn estimate_chat_max_scroll(history: std.Vec<ChatMessage>, waiting_reply: bool, 
         total = total + 1u64 + estimate_wrapped_lines(msg.content, wrap_w) + 1u64
     }
     if waiting_reply {
-        total = total + 3u64
+        total = total + 8u64
     }
     let vh = chat_viewport_rows(term_rows)
     if total > vh {
@@ -420,6 +421,47 @@ fn scroll_offset_for_row(row: u32, term_rows: u16, max_scroll: u32) -> u32 {
 
 fn clamp_scroll(val: u32, max_scroll: u32) -> u32 {
     if val > max_scroll { max_scroll } else { val }
+}
+
+fn daphne_thinking_lines(frame: u64) -> (str, str, str, str, str, str) {
+    let f = frame % 4u64
+    if f == 0u64 {
+        (
+            "                        .",
+            "                     o",
+            "   ~|\\_/---\\_/|~  .",
+            "    <(  o . o  )>",
+            "     \\   \\_v/  /     Pondering.",
+            "     /__(<>)__\\",
+        )
+    } else if f == 1u64 {
+        (
+            "                     O",
+            "                  o",
+            "   ~|\\_/---\\_/|~  .",
+            "    <(  o . o  )>",
+            "     \\   \\_v/  /     Pondering..",
+            "     /__(<>)__\\",
+        )
+    } else if f == 2u64 {
+        (
+            "                ( . . )",
+            "                     O",
+            "   ~|\\_/---\\_/|~  o",
+            "    <(  - . -  )>",
+            "     \\   \\_v/  /     Pondering...",
+            "     /__(<>)__\\",
+        )
+    } else {
+        (
+            "               ( . . . )",
+            "                    o",
+            "   ~|\\_/---\\_/|~  .",
+            "    <(  o . o  )>",
+            "     \\   \\_v/  /     Pondering..",
+            "     /__(<>)__\\",
+        )
+    }
 }
 
 fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
@@ -505,13 +547,20 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                 i = i + 1u64
             }
             if s.waiting_reply {
+                let (l0, l1, l2, l3, l4, l5) = daphne_thinking_lines(s.think_frame)
+                s.think_frame = (s.think_frame + 1u64) % 4u64
                 v.col_keyed("cmsg_pondering", tui.Box {
                     width: tui.Sizing.Fill,
                     height: tui.Sizing.Hug,
                     gap: 0u8,
                 }) { mut v =>
                     v.text(model_name, tui.TextOptions { foreground: t_accent(), bold: true })
-                    v.text("Pondering...", tui.TextOptions { foreground: t_muted(), italic: true })
+                    v.text(l0, tui.TextOptions { foreground: t_muted() })
+                    v.text(l1, tui.TextOptions { foreground: t_muted() })
+                    v.text(l2, tui.TextOptions { foreground: t_accent(), bold: true })
+                    v.text(l3, tui.TextOptions { foreground: t_text() })
+                    v.text(l4, tui.TextOptions { foreground: t_accent(), italic: true })
+                    v.text(l5, tui.TextOptions { foreground: t_muted() })
                 }
             }
         }
@@ -1303,6 +1352,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             mouse: true,
             kitty: true,
             probes: true,
+            tick_ms: 280u64,
             title: "Dhampir - Local AI Model Finder",
         }
         let rt = tui.Runtime.new<TuiMsg>(term_cols, term_rows, ui.tokens.Theme.Dark, caps, cfg)
@@ -1344,6 +1394,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             dragging_scrollbar: false,
             term_cols,
             term_rows,
+            think_frame: 0u64,
             waiting_reply: false,
             pending_chat_req: .None,
             saved_sessions: clone_sessions(saved_sessions),

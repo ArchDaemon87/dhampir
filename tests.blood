@@ -253,3 +253,14 @@ test "installed model detection parsing" {
     assert listed.len() == 1u64
     assert listed[0] == "qwen3:8b"
 }
+
+test "daphne thinking and blood-bag animations" {
+    let (_, _, _, _, p0, _) = daphne_thinking_lines(0u64)
+    let (_, _, _, _, p2, _) = daphne_thinking_lines(2u64)
+    assert p0.contains("Pondering.")
+    assert p2.contains("Pondering...")
+    let sip0 = daphne_sip_frame(0u64)
+    let sip1 = daphne_sip_frame(1u64)
+    assert sip0.contains("*sip*")
+    assert sip1.contains("*slurp!*")
+}

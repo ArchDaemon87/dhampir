@@ -640,6 +640,26 @@ fn pop_line_bytes(mut pending: std.bytes.Bytes) -> std.Option<str> {
     }
 }
 
+pub fn daphne_sip_frame(frame: u64) -> str {
+    let f = frame % 2u64
+    let rose = "\x1b[1;38;2;219;84;114m"
+    let blood = "\x1b[1;38;2;209;45;82m"
+    let white = "\x1b[38;2;236;238;245m"
+    let muted = "\x1b[38;2;158;164;184m"
+    let rst = "\x1b[0m"
+    if f == 0u64 {
+        "$rose   ~|\\_/---\\_/|~     $muted ___$rst\n$white    <(  ^ . ^  )>   /   \\  $rose*sip*$rst\n$white     \\   \\_o/=====/|  $blood+$white  |$rst\n$muted     /__(<>)__\\   $white| $blood~~~$white |$rst\n$muted                  $white|_____|$rst\n"
+    } else {
+        "$rose   ~|\\_/---\\_/|~     $muted ___$rst\n$white    <(  > . <  )>   / . \\  $rose*slurp!*$rst\n$white     \\   \\_o/=====/|  $blood+$white  |$rst\n$muted     /__(<>)__\\   $white|$blood~~~  $white|$rst\n$muted                  $white|_____|$rst\n"
+    }
+}
+
+fn write_daphne_download_scene(bar_line: str, frame: u64, first_draw: bool) needs { std.sys.Stdio } {
+    let scene = daphne_sip_frame(frame)
+    let prefix = if first_draw { "" } else { "\x1b[5A\r" }
+    let _ = try { std.sys.Stdio.write_out("$prefix$scene\r$bar_line\x1b[K")? } catch { std.sys.IoError { .. } => () }
+}
+
 fn write_progress_line(line: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out("\r$line\x1b[K")? } catch { std.sys.IoError { .. } => () }
 }
@@ -715,6 +735,7 @@ fn handle_pull_json_line(
     raw_line: str,
     mut last_pct: u64,
     mut active_digest: str,
+    mut sip_frame: u64,
     mut succeeded: bool,
     mut failed: bool,
     mut err_msg: str,
@@ -728,7 +749,7 @@ fn handle_pull_json_line(
         if p.done {
             last_pct = 100u64
             succeeded = true
-            write_progress_line(render_dhampir_progress(100u64, "Ready to use!", ""))
+            write_daphne_download_scene(render_dhampir_progress(100u64, "Ready to use!", ""), sip_frame, false)
             return ()
         }
         // Reset per-layer progress when moving to a new digest so a tiny config
@@ -737,15 +758,16 @@ fn handle_pull_json_line(
             active_digest = p.digest.clone()
             last_pct = 0u64
         }
+        sip_frame = sip_frame + 1u64
         let friendly = friendly_ollama_status(p.status)
         if p.total > 0u64 {
             let pct = safe_pct(p.completed, p.total)
             let shown_pct = if pct > last_pct { pct } else { last_pct }
             last_pct = shown_pct
             let detail = "${format_bytes_gb(p.completed)} / ${format_bytes_gb(p.total)}"
-            write_progress_line(render_dhampir_progress(shown_pct, friendly, detail))
+            write_daphne_download_scene(render_dhampir_progress(shown_pct, friendly, detail), sip_frame, false)
         } else {
-            write_progress_line(render_dhampir_progress(last_pct, friendly, ""))
+            write_daphne_download_scene(render_dhampir_progress(last_pct, friendly, ""), sip_frame, false)
         }
     }
 }
@@ -768,7 +790,7 @@ fn pull_via_ollama_api(tag: str) -> std.Option<bool> needs { std.sys.Net, std.sy
         return .None
     }
 
-    write_progress_line(render_dhampir_progress(0u64, "Connecting to Ollama...", ""))
+    write_daphne_download_scene(render_dhampir_progress(0u64, "Connecting to Ollama...", ""), 0u64, true)
 
     let chunk = std.bytes.Bytes.with_capacity(4096u64)
     let pending = std.bytes.Bytes.new()
@@ -779,6 +801,7 @@ fn pull_via_ollama_api(tag: str) -> std.Option<bool> needs { std.sys.Net, std.sy
     let failed = false
     let err_msg = ""
     let last_pct: u64 = 0u64
+    let sip_frame: u64 = 0u64
     let active_digest = ""
 
     loop {
@@ -803,7 +826,7 @@ fn pull_via_ollama_api(tag: str) -> std.Option<bool> needs { std.sys.Net, std.sy
                         }
                         continue
                     }
-                    handle_pull_json_line(raw_line, mut last_pct, mut active_digest, mut succeeded, mut failed, mut err_msg)
+                    handle_pull_json_line(raw_line, mut last_pct, mut active_digest, mut sip_frame, mut succeeded, mut failed, mut err_msg)
                 },
                 .None => break,
             }
@@ -814,7 +837,7 @@ fn pull_via_ollama_api(tag: str) -> std.Option<bool> needs { std.sys.Net, std.sy
     if in_body && !pending.is_empty() {
         let tail = try { pending.to_str()? } catch { std.Malformed { .. } => "" }
         if !tail.trim().is_empty() {
-            handle_pull_json_line(tail, mut last_pct, mut active_digest, mut succeeded, mut failed, mut err_msg)
+            handle_pull_json_line(tail, mut last_pct, mut active_digest, mut sip_frame, mut succeeded, mut failed, mut err_msg)
         }
     }
 
