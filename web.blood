@@ -458,11 +458,24 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 .Some(b) => b,
                 .None => return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install Ollama or LM Studio first." }),
             }
+            if backend == Backend.Ollama {
+                if !ensure_ollama_running() {
+                    return http.Response.json(200u16, WebInstallResp { ok: false, error: "Could not start Ollama automatically." })
+                }
+                match pull_via_ollama_api_with_msg(tmp_model.ollama_tag) {
+                    .Some((true, _)) => return http.Response.json(200u16, WebInstallResp { ok: true, error: "" }),
+                    .Some((false, msg)) => return http.Response.json(200u16, WebInstallResp {
+                        ok: false,
+                        error: if msg.is_empty() { "Ollama could not pull ${tmp_model.ollama_tag}." } else { "Ollama: $msg" },
+                    }),
+                    .None => return http.Response.json(200u16, WebInstallResp { ok: false, error: "Could not reach Ollama's API." }),
+                }
+            }
             let ok = run_install(backend, tmp_model)
             if ok {
                 return http.Response.json(200u16, WebInstallResp { ok: true, error: "" })
             }
-            return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install did not finish. Check Ollama and your connection." })
+            return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install did not finish. Check LM Studio and your connection." })
         }
         http.Response.status_json(404u16)
     }

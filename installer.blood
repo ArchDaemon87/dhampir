@@ -794,7 +794,7 @@ fn handle_pull_json_line(
     }
 }
 
-fn pull_via_ollama_api(tag: str) -> std.Option<bool> needs { std.sys.Net, std.sys.Stdio } {
+pub fn pull_via_ollama_api_with_msg(tag: str) -> std.Option<(bool, str)> needs { std.sys.Net, std.sys.Stdio } {
     let fd = try { std.sys.Net.connect(ollama_addr(), .None)? } catch { std.sys.IoError { .. } => return .None }
     defer std.sys.Net.close_quiet(move fd)
 
@@ -865,16 +865,26 @@ fn pull_via_ollama_api(tag: str) -> std.Option<bool> needs { std.sys.Net, std.sy
     let _ = try { std.sys.Stdio.write_out("\n")? } catch { std.sys.IoError { .. } => () }
     if failed {
         let _ = try { std.sys.Stdio.write_out("Ollama error: $err_msg\n")? } catch { std.sys.IoError { .. } => () }
-        return .Some(false)
+        return .Some((false, err_msg))
     }
     if !http_ok {
-        let _ = try { std.sys.Stdio.write_out("Ollama returned an HTTP error while pulling '$tag'.\n")? } catch { std.sys.IoError { .. } => () }
-        return .Some(false)
+        let msg = "Ollama returned an HTTP error while pulling '$tag'."
+        let _ = try { std.sys.Stdio.write_out("$msg\n")? } catch { std.sys.IoError { .. } => () }
+        return .Some((false, msg))
     }
     if !succeeded {
-        let _ = try { std.sys.Stdio.write_out("Download ended before Ollama confirmed completion.\n")? } catch { std.sys.IoError { .. } => () }
+        let msg = "Download ended before Ollama confirmed completion."
+        let _ = try { std.sys.Stdio.write_out("$msg\n")? } catch { std.sys.IoError { .. } => () }
+        return .Some((false, msg))
     }
-    .Some(succeeded)
+    .Some((true, ""))
+}
+
+fn pull_via_ollama_api(tag: str) -> std.Option<bool> needs { std.sys.Net, std.sys.Stdio } {
+    match pull_via_ollama_api_with_msg(tag) {
+        .Some((ok, _)) => .Some(ok),
+        .None => .None,
+    }
 }
 
 pub fn run_install(b: Backend, m: ModelSpec) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock } {

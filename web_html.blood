@@ -907,9 +907,21 @@ async function runCompatibilityCheck(rawInput) {
     const ggufs = (info.siblings || [])
       .filter(f => f.rfilename && f.rfilename.toLowerCase().endsWith('.gguf') && (f.size || 0) > 100000000)
       .sort((a, b) => (a.size || 0) - (b.size || 0));
-    const modelFiles = ggufs.filter(f => !/mmproj/i.test(f.rfilename));
-    const preferred = modelFiles.find(f => /q4_k_m|iq4_xs|q4_k_s/i.test(f.rfilename)) || modelFiles[0] || ggufs[0];
-    const bestFit = preferred ? estimateFitForBytes(preferred.size) : estimateFitFromName(repo);
+    const isShard = (fname) => /-\d{5}-of-\d{5}\.gguf$/i.test(fname);
+    const modelFiles = ggufs.filter(f => !/mmproj/i.test(f.rfilename) && !isShard(f.rfilename));
+    const shardFiles = ggufs.filter(f => isShard(f.rfilename));
+    const preferred = modelFiles.find(f => /q4_k_m|iq4_xs|q4_k_s/i.test(f.rfilename)) || modelFiles[0];
+    let bestFit = preferred ? estimateFitForBytes(preferred.size) : null;
+    if (!bestFit && shardFiles.length) {
+      const totalShardBytes = shardFiles.reduce((s, f) => s + (f.size || 0), 0);
+      // Group smallest split set (often ~100GB+)
+      const m = shardFiles[0].rfilename.match(/-(\d{5})-of-(\d{5})\.gguf$/i);
+      const count = m ? parseInt(m[2], 10) : shardFiles.length;
+      const avg = totalShardBytes / shardFiles.length;
+      bestFit = estimateFitForBytes(avg * count);
+      bestFit.reason = `This model is split into ${count} large shard files (~${bestFit.gb.toFixed(0)} GB total combined). ${bestFit.reason}`;
+    }
+    if (!bestFit) bestFit = estimateFitFromName(repo);
     const chips = decodeModelName(repo);
     const verdictLabel = bestFit
       ? (bestFit.fit === 'GREAT FIT' ? 'YES — GREAT FIT' : bestFit.fit === 'GOOD FIT' ? 'YES — GOOD FIT' : bestFit.fit === 'TIGHT FIT' ? 'MAYBE — TIGHT FIT' : 'NO — TOO LARGE')
@@ -946,12 +958,15 @@ async function runCompatibilityCheck(rawInput) {
           <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
             ${ggufs.slice(0, 14).map(f => {
               const isHelper = /mmproj/i.test(f.rfilename);
+              const shardMatch = f.rfilename.match(/-(\d{5})-of-(\d{5})\.gguf$/i);
               const ff = estimateFitForBytes(f.size);
               const q = extractQuant(f.rfilename);
               const badgeHtml = isHelper
                 ? `<span class="badge CHECK SIZE">VISION ADD-ON</span>`
+                : shardMatch
+                ? `<span class="badge TOO LARGE">SHARD ${parseInt(shardMatch[1],10)}/${parseInt(shardMatch[2],10)}</span>`
                 : `<span class="badge ${esc(ff.fit)}">${esc(ff.fit)}</span>`;
-              const btnHtml = isHelper
+              const btnHtml = (isHelper || shardMatch)
                 ? ''
                 : `<button class="btn primary" style="padding:4px 10px;font-size:11.5px;" data-hf-repo="${esc(repo)}" data-hf-quant="${esc(q)}" data-hf-file="${esc(f.rfilename)}">Install</button>`;
               return `<div class="file-row"><span class="fname">${esc(f.rfilename)}</span><span style="display:flex;align-items:center;gap:8px;white-space:nowrap;"><span style="color:var(--muted)">${ff.gb.toFixed(1)} GB</span>${badgeHtml}${btnHtml}</span></div>`;
