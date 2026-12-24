@@ -312,6 +312,7 @@ fn cmd_help() needs { std.sys.Stdio } {
     say("Commands:")
     say("  dhampir                              Launch the interactive Dhampir TUI")
     say("  dhampir tui                          Launch the interactive Dhampir TUI")
+    say("  dhampir web [--port PORT]            Launch the Dhampir local web UI")
     say("  dhampir scan                         Scan your hardware & show top picks")
     say("  dhampir browse [category]            Browse all models or one category")
     say("  dhampir search <query>               Search by name, goal, or keyword")
@@ -323,7 +324,7 @@ fn cmd_help() needs { std.sys.Stdio } {
     say("Install flags: --ollama, --lmstudio, --dry-run")
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.os.ExitCleanup } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, std.os.ExitCleanup } {
     provide { HardwareProbe.Live, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
         let args = std.os.args()
         if args.len() == 0u64 {
@@ -332,6 +333,15 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         let verb = args[0]
         if verb == "tui" {
             run_tui()
+        } else if verb == "web" {
+            let port: u16 = 7865u16
+            if args.len() >= 3u64 && args[1] == "--port" {
+                port = try { std.num.parse_u64(args[2])?.to_u16() } catch {
+                    std.Malformed { .. } => 7865u16,
+                    std.Overflow { .. } => 7865u16,
+                }
+            }
+            run_web(port)
         } else if verb == "scan" {
             cmd_scan()
             0u8

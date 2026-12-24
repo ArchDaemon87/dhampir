@@ -1,0 +1,605 @@
+namespace dhampir
+
+pub fn web_index_html() -> str {
+    r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Dhampir — Local AI Model Finder</title>
+<link rel="icon" type="image/png" href="/assets/dhampir-icon-transparent-512.png" />
+<style>
+  :root {
+    --bg: #121218;
+    --surface: #1a1a24;
+    --surface-hi: #242434;
+    --border: #2e3044;
+    --accent: #db5472;
+    --accent-hi: #ea6b87;
+    --blood: #d12d52;
+    --text: #eceef5;
+    --muted: #9ea4b8;
+    --great: #4ade80;
+    --good: #60b8f5;
+    --tight: #f5c256;
+    --large: #8a8fa3;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--good); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button, input, textarea { font: inherit; color: inherit; }
+
+  .app { display: flex; flex-direction: column; height: 100vh; max-width: 1400px; margin: 0 auto; padding: 14px 18px; gap: 12px; }
+
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 16px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand img { width: 40px; height: 40px; border-radius: 50%; }
+  .brand h1 { margin: 0; font-size: 20px; color: var(--accent); letter-spacing: 0.4px; }
+  .brand p { margin: 0; font-size: 12px; color: var(--muted); }
+  .hw-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+  .pill { background: var(--surface-hi); border: 1px solid var(--border); padding: 4px 10px; border-radius: 999px; font-size: 12px; color: var(--text); }
+  .pill.ok { border-color: rgba(74,222,128,.45); color: var(--great); }
+
+  nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tab { background: var(--surface); border: 1px solid var(--border); color: var(--muted); padding: 7px 14px; border-radius: 9px; cursor: pointer; font-weight: 500; transition: .15s; }
+  .tab:hover { background: var(--surface-hi); color: var(--text); }
+  .tab.active { background: var(--accent); border-color: var(--accent); color: #121218; font-weight: 700; }
+
+  .btn { background: var(--surface-hi); border: 1px solid var(--border); color: var(--text); padding: 7px 14px; border-radius: 9px; cursor: pointer; font-weight: 600; transition: .15s; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #121218; }
+  .btn.primary:hover { background: var(--accent-hi); }
+  .btn.danger { background: rgba(209,45,82,.18); border-color: var(--blood); color: #ff9ab0; }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
+
+  main { flex: 1; min-height: 0; display: flex; gap: 14px; }
+  .view { display: none; flex: 1; min-height: 0; gap: 14px; }
+  .view.active { display: flex; }
+
+  /* Models View */
+  .models-left { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .search-input { flex: 1; min-width: 220px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 8px 12px; outline: none; }
+  .search-input:focus { border-color: var(--accent); }
+  .model-scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
+  .seg-title { font-size: 12px; font-weight: 800; letter-spacing: .8px; text-transform: uppercase; margin: 6px 0 2px; }
+  .seg-title.inst { color: var(--great); }
+  .seg-title.ready { color: var(--accent); }
+
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 13px 15px; cursor: pointer; transition: .15s; }
+  .card:hover { background: var(--surface-hi); border-color: #484c68; }
+  .card.selected { background: var(--surface-hi); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .card-title { font-size: 16px; font-weight: 700; }
+  .card-meta { font-size: 12px; color: var(--muted); margin: 4px 0 6px; }
+  .card-sum { font-size: 13px; color: var(--text); line-height: 1.45; }
+
+  .badge { font-size: 11px; font-weight: 800; padding: 3px 8px; border-radius: 999px; letter-spacing: .4px; white-space: nowrap; }
+  .badge.GREAT\ FIT { background: rgba(74,222,128,.16); color: var(--great); }
+  .badge.GOOD\ FIT { background: rgba(96,184,245,.16); color: var(--good); }
+  .badge.TIGHT\ FIT { background: rgba(245,194,86,.16); color: var(--tight); }
+  .badge.TOO\ LARGE { background: rgba(138,143,163,.16); color: var(--large); }
+
+  .detail { width: 410px; max-width: 45vw; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius); padding: 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .detail h2 { margin: 0; font-size: 21px; }
+  .sec-label { font-size: 11px; font-weight: 800; color: var(--accent); letter-spacing: .7px; text-transform: uppercase; margin-bottom: 3px; }
+  .sec-text { font-size: 13.5px; line-height: 1.5; color: var(--text); margin: 0; }
+  .code-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); overflow-x: auto; white-space: nowrap; }
+
+  .prog-wrap { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: none; flex-direction: column; gap: 6px; }
+  .prog-wrap.show { display: flex; }
+  .prog-bar { width: 100%; height: 10px; background: #262638; border-radius: 999px; overflow: hidden; }
+  .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--blood), var(--accent)); transition: width .25s ease; }
+  .prog-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+
+  /* Chat View */
+  .chat-view { flex-direction: column; }
+  .chat-head { display: flex; align-items: center; justify-content: space-between; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius); padding: 10px 16px; gap: 10px; flex-wrap: wrap; }
+  .chat-messages { flex: 1; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 82%; padding: 10px 14px; border-radius: 12px; line-height: 1.5; font-size: 14px; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { align-self: flex-end; background: rgba(96,184,245,.15); border: 1px solid rgba(96,184,245,.35); }
+  .msg.assistant { align-self: flex-start; background: var(--surface-hi); border: 1px solid var(--border); }
+  .msg-who { font-size: 11px; font-weight: 800; margin-bottom: 4px; color: var(--accent); }
+  .msg.user .msg-who { color: var(--good); }
+  .chat-composer { display: flex; gap: 10px; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius); padding: 10px; }
+  .chat-composer textarea { flex: 1; background: transparent; border: none; outline: none; resize: none; height: 46px; font-size: 14px; line-height: 1.4; }
+
+  /* History & HF Views */
+  .list-view { flex-direction: column; overflow-y: auto; gap: 10px; }
+  .hist-card { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+  .hf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; overflow-y: auto; padding-right: 4px; }
+
+  /* Desktop-Pet Daphne */
+  .daphne-pet { position: fixed; right: 20px; bottom: 18px; display: flex; flex-direction: column; align-items: flex-end; z-index: 50; pointer-events: none; }
+  .daphne-bubble { background: var(--surface-hi); border: 1px solid var(--accent); color: var(--text); font-size: 12px; padding: 7px 11px; border-radius: 12px; margin-bottom: 6px; max-width: 220px; box-shadow: 0 8px 24px rgba(0,0,0,.45); opacity: 0; transform: translateY(6px); transition: .25s ease; }
+  .daphne-bubble.show { opacity: 1; transform: translateY(0); }
+  .daphne-avatar { pointer-events: auto; cursor: pointer; width: 68px; height: 68px; border-radius: 50%; position: relative; animation: daphne-float 3.4s ease-in-out infinite; filter: drop-shadow(0 8px 18px rgba(219,84,114,.28)); }
+  .daphne-avatar img { width: 100%; height: 100%; border-radius: 50%; display: block; }
+  .daphne-avatar.thinking { animation: daphne-bob 0.9s ease-in-out infinite; filter: drop-shadow(0 0 18px rgba(219,84,114,.75)); }
+  .daphne-avatar.sipping { animation: daphne-sip 0.7s ease-in-out infinite; filter: drop-shadow(0 0 22px rgba(209,45,82,.9)); }
+  .thought-dots { display: none; gap: 4px; margin-bottom: 4px; padding-right: 12px; }
+  .thought-dots.show { display: flex; }
+  .thought-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: bubble-rise 1.2s ease-in-out infinite; }
+  .thought-dots span:nth-child(2) { animation-delay: .2s; }
+  .thought-dots span:nth-child(3) { animation-delay: .4s; }
+
+  @keyframes daphne-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+  @keyframes daphne-bob { 0%,100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-8px) rotate(2deg); } }
+  @keyframes daphne-sip { 0%,100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+  @keyframes bubble-rise { 0%,100% { transform: translateY(0); opacity: .35; } 50% { transform: translateY(-8px); opacity: 1; } }
+
+  @media (max-width: 900px) {
+    main, .view.active { flex-direction: column; }
+    .detail { width: 100%; max-width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <img src="/assets/dhampir-icon-transparent-512.png" alt="Daphne" />
+      <div>
+        <h1>Dhampir</h1>
+        <p>Plain-English local AI model finder, installer &amp; chat</p>
+      </div>
+    </div>
+    <div class="hw-bar" id="hw-bar">
+      <span class="pill">Scanning hardware...</span>
+    </div>
+  </header>
+
+  <nav>
+    <div class="tabs">
+      <button class="tab active" data-tab="models">Models</button>
+      <button class="tab" data-tab="chat">Chat</button>
+      <button class="tab" data-tab="history">Saved Chats</button>
+      <button class="tab" data-tab="hf">Hugging Face Hub</button>
+    </div>
+    <button class="btn" id="btn-rescan">Rescan Hardware</button>
+  </nav>
+
+  <main>
+    <!-- Models View -->
+    <section class="view active" id="view-models">
+      <div class="models-left">
+        <div class="filters">
+          <input class="search-input" id="model-search" placeholder="Search by name, goal, creator, or country (e.g. coding, france, homework)..." />
+          <button class="tab active" data-cat="">All</button>
+          <button class="tab" data-cat="coding">Coding</button>
+          <button class="tab" data-cat="research">Research</button>
+          <button class="tab" data-cat="companion">Companion</button>
+          <button class="tab" data-cat="math">Math</button>
+          <button class="tab" data-cat="general">General</button>
+        </div>
+        <div class="model-scroll" id="model-list"></div>
+      </div>
+      <aside class="detail" id="model-detail">
+        <p class="sec-text" style="color:var(--muted)">Select a model on the left to see its plain-English breakdown.</p>
+      </aside>
+    </section>
+
+    <!-- Chat View -->
+    <section class="view chat-view" id="view-chat">
+      <div class="chat-head">
+        <div>
+          <strong id="chat-model-name" style="color:var(--accent)">Pick a model</strong>
+          <span id="chat-model-origin" style="color:var(--muted);font-size:13px;margin-left:8px;"></span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span id="chat-status" style="font-size:12px;color:var(--muted);"></span>
+          <button class="btn" id="btn-new-chat">New Chat</button>
+          <button class="btn" id="btn-chat-history">Saved Chats</button>
+        </div>
+      </div>
+      <div class="chat-messages" id="chat-messages"></div>
+      <div class="chat-composer">
+        <textarea id="chat-input" placeholder="Type your message and press Enter (Shift+Enter for new line)..."></textarea>
+        <button class="btn primary" id="btn-send">Send</button>
+      </div>
+    </section>
+
+    <!-- History View -->
+    <section class="view list-view" id="view-history"></section>
+
+    <!-- Hugging Face Hub View -->
+    <section class="view list-view" id="view-hf">
+      <div class="filters">
+        <input class="search-input" id="hf-search" placeholder="Search live GGUF models on Hugging Face (e.g. llama, qwen, mistral, coder)..." />
+        <button class="btn primary" id="btn-hf-search">Search Hugging Face</button>
+      </div>
+      <div id="hf-status" style="font-size:13px;color:var(--muted);">Search thousands of community GGUF models live from Hugging Face Hub.</div>
+      <div class="hf-grid" id="hf-results"></div>
+    </section>
+  </main>
+</div>
+
+<!-- Desktop-Pet Daphne -->
+<div class="daphne-pet">
+  <div class="daphne-bubble" id="daphne-bubble">Hi! Pick a model and I'll help you install and chat with it.</div>
+  <div class="thought-dots" id="daphne-dots"><span></span><span></span><span></span></div>
+  <div class="daphne-avatar" id="daphne-avatar" title="Click Daphne for a tip!">
+    <img src="/assets/dhampir-icon-transparent-512.png" alt="Daphne desktop pet" />
+  </div>
+</div>
+
+<script>
+const state = {
+  data: null,
+  activeCat: '',
+  search: '',
+  selectedId: null,
+  chatModelId: null,
+  chatSessionId: '',
+  chatMessages: [],
+  busyChat: false,
+  busyInstall: false,
+  tips: [
+    'All your chats stay private and auto-save right on your computer!',
+    'Not sure where to start? Try Qwen 3 8B or Qwen 2.5 Coder 7B.',
+    'Check Creator & Country on every model card for full transparency.',
+    'Your TUI and Web UI share the exact same saved chat history!'
+  ],
+  tipIdx: 0
+};
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function setDaphne(mode, text) {
+  const av = $('#daphne-avatar');
+  const dots = $('#daphne-dots');
+  const bub = $('#daphne-bubble');
+  av.classList.remove('thinking', 'sipping');
+  dots.classList.remove('show');
+  if (mode === 'thinking') { av.classList.add('thinking'); dots.classList.add('show'); }
+  if (mode === 'sipping') { av.classList.add('sipping'); }
+  if (text) {
+    bub.textContent = text;
+    bub.classList.add('show');
+    if (mode === 'idle') setTimeout(() => bub.classList.remove('show'), 4500);
+  }
+}
+
+$('#daphne-avatar').addEventListener('click', () => {
+  setDaphne('idle', state.tips[state.tipIdx % state.tips.length]);
+  state.tipIdx++;
+});
+
+function switchTab(name) {
+  $$('.tabs .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  $$('.view').forEach(v => v.classList.remove('active'));
+  $(`#view-${name}`).classList.add('active');
+  if (name === 'history') renderHistory();
+  if (name === 'chat') renderChat();
+}
+$$('.tabs .tab').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+$$('[data-cat]').forEach(b => b.addEventListener('click', () => {
+  $$('[data-cat]').forEach(x => x.classList.remove('active'));
+  b.classList.add('active');
+  state.activeCat = b.dataset.cat;
+  renderModels();
+}));
+
+$('#model-search').addEventListener('input', (e) => {
+  state.search = e.target.value.trim().toLowerCase();
+  renderModels();
+});
+
+async function loadState() {
+  const res = await fetch('/api/state');
+  state.data = await res.json();
+  if (!state.selectedId && state.data.models.length) state.selectedId = state.data.models[0].id;
+  if (!state.chatModelId && state.data.models.length) {
+    const inst = state.data.models.find(m => m.installed);
+    state.chatModelId = (inst || state.data.models[0]).id;
+  }
+  renderHeader();
+  renderModels();
+  renderHistory();
+  renderChat();
+}
+
+function renderHeader() {
+  const hw = state.data.hardware;
+  const bs = state.data.backends;
+  const gpu = hw.vram_mb > 0 ? `${hw.gpu_name} (${(hw.vram_mb/1024).toFixed(1)} GB VRAM)` : 'CPU only';
+  const ol = bs.ollama_installed ? '<span class="pill ok">Ollama ready</span>' : '<span class="pill">Ollama not found</span>';
+  const lm = bs.lmstudio_installed ? '<span class="pill ok">LM Studio ready</span>' : '<span class="pill">LM Studio not found</span>';
+  $('#hw-bar').innerHTML = `
+    <span class="pill">${hw.cpu_cores} cores</span>
+    <span class="pill">${(hw.ram_mb/1024).toFixed(1)} GB RAM</span>
+    <span class="pill">${esc(gpu)}</span>
+    ${ol}${lm}
+  `;
+}
+
+function getFilteredModels() {
+  return (state.data?.models || []).filter(m => {
+    if (state.activeCat && m.category.toLowerCase() !== state.activeCat) return false;
+    if (!state.search) return true;
+    const hay = `${m.id} ${m.name} ${m.ollama_tag} ${m.category} ${m.creator} ${m.origin_country} ${m.summary} ${m.best_for}`.toLowerCase();
+    return hay.includes(state.search);
+  });
+}
+
+function renderModels() {
+  const list = getFilteredModels();
+  const inst = list.filter(m => m.installed);
+  const ready = list.filter(m => !m.installed);
+  const el = $('#model-list');
+  if (!list.length) {
+    el.innerHTML = `<div class="card"><div class="card-title">No models match</div><div class="card-meta">Try clearing the search or picking another category.</div></div>`;
+    return;
+  }
+  const cardHtml = (m) => `
+    <div class="card ${m.id === state.selectedId ? 'selected' : ''}" data-id="${esc(m.id)}">
+      <div class="card-top">
+        <span class="card-title">${esc(m.name)}</span>
+        <span class="badge ${esc(m.fit)}">${esc(m.fit)}</span>
+      </div>
+      <div class="card-meta">${esc(m.category)} · ${esc(m.origin_country)} · ${esc(m.size)} · ${m.context_k}K context · ${esc(m.run_mode)}</div>
+      <div class="card-sum">${esc(m.summary)}</div>
+    </div>
+  `;
+  el.innerHTML = `
+    <div class="seg-title inst">Installed (${inst.length})</div>
+    ${inst.length ? inst.map(cardHtml).join('') : `<div style="font-size:13px;color:var(--muted);padding:4px 6px;">No models installed yet — pick one below to get started.</div>`}
+    <div class="seg-title ready">Ready to Install (${ready.length})</div>
+    ${ready.map(cardHtml).join('')}
+  `;
+  $$('#model-list .card').forEach(c => c.addEventListener('click', () => {
+    state.selectedId = c.dataset.id;
+    renderModels();
+    renderDetail();
+  }));
+  renderDetail();
+}
+
+function renderDetail() {
+  const m = (state.data?.models || []).find(x => x.id === state.selectedId);
+  const d = $('#model-detail');
+  if (!m) { d.innerHTML = `<p class="sec-text" style="color:var(--muted)">Select a model to see details.</p>`; return; }
+  d.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <span class="badge ${esc(m.fit)}">${esc(m.fit)}</span>
+      <span style="font-size:12px;color:var(--muted);">${esc(m.params_label)} · ${esc(m.size)} · ${m.context_k}K</span>
+    </div>
+    <h2>${esc(m.name)}</h2>
+    <div style="font-size:13px;color:var(--muted);">
+      <strong>Made by:</strong> ${esc(m.creator)} (${esc(m.origin_country)})<br/>
+      <strong>Source:</strong> <a href="${esc(m.huggingface_url)}" target="_blank" rel="noreferrer">${esc(m.huggingface_id)}</a>
+    </div>
+    <div><div class="sec-label">In plain English</div><p class="sec-text">${esc(m.summary)}</p></div>
+    <div><div class="sec-label">Great for</div><p class="sec-text">${esc(m.best_for)}</p></div>
+    <div><div class="sec-label">Keep in mind</div><p class="sec-text">${esc(m.tradeoff)}</p></div>
+    <div><div class="sec-label">How it fits your machine</div><p class="sec-text"><strong>${esc(m.run_mode)}:</strong> ${esc(m.reason)}</p></div>
+    <div>
+      <div class="sec-label">Install commands</div>
+      <div class="code-box" style="margin-bottom:6px;">ollama pull ${esc(m.ollama_tag)}</div>
+      <div class="code-box">lms get ${esc(m.lmstudio_id)}</div>
+    </div>
+    <div class="prog-wrap" id="install-prog">
+      <div class="prog-row"><span id="prog-status">Preparing...</span><strong id="prog-pct">0%</strong></div>
+      <div class="prog-bar"><div class="prog-fill" id="prog-fill"></div></div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+      ${m.installed
+        ? `<button class="btn primary" id="btn-open-chat">Chat Now</button>`
+        : `<button class="btn primary" id="btn-install" ${state.busyInstall ? 'disabled' : ''}>Install &amp; Chat</button>
+           <button class="btn" id="btn-open-chat">Chat</button>`}
+    </div>
+  `;
+  const openBtn = $('#btn-open-chat');
+  if (openBtn) openBtn.addEventListener('click', () => {
+    state.chatModelId = m.id;
+    state.chatSessionId = '';
+    state.chatMessages = [];
+    switchTab('chat');
+  });
+  const instBtn = $('#btn-install');
+  if (instBtn) instBtn.addEventListener('click', () => installModel(m));
+}
+
+async function installModel(m) {
+  if (state.busyInstall) return;
+  state.busyInstall = true;
+  const wrap = $('#install-prog');
+  wrap.classList.add('show');
+  $('#prog-status').textContent = `Downloading ${m.name}...`;
+  $('#prog-pct').textContent = '10%';
+  $('#prog-fill').style.width = '10%';
+  setDaphne('sipping', `*sip* Downloading ${m.name}...`);
+
+  let fakePct = 10;
+  const timer = setInterval(() => {
+    if (fakePct < 92) {
+      fakePct += Math.max(1, Math.round((95 - fakePct) * 0.08));
+      const pEl = $('#prog-pct'), fEl = $('#prog-fill');
+      if (pEl && fEl) { pEl.textContent = fakePct + '%'; fEl.style.width = fakePct + '%'; }
+    }
+  }, 500);
+
+  try {
+    const res = await fetch('/api/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model_id: m.id })
+    });
+    const out = await res.json();
+    clearInterval(timer);
+    if (out.ok) {
+      $('#prog-pct').textContent = '100%';
+      $('#prog-fill').style.width = '100%';
+      $('#prog-status').textContent = 'Ready to use!';
+      setDaphne('idle', `${m.name} is ready! Let's chat!`);
+      await loadState();
+      state.chatModelId = m.id;
+      state.chatSessionId = '';
+      state.chatMessages = [{ role: 'assistant', content: `${m.name} is installed and ready! Ask me anything below.` }];
+      switchTab('chat');
+    } else {
+      $('#prog-status').textContent = out.error || 'Install failed.';
+      setDaphne('idle', 'Install did not finish — check Ollama/LM Studio.');
+    }
+  } catch (e) {
+    clearInterval(timer);
+    setDaphne('idle', 'Could not reach Dhampir server.');
+  } finally {
+    state.busyInstall = false;
+  }
+}
+
+function renderChat() {
+  const m = (state.data?.models || []).find(x => x.id === state.chatModelId);
+  $('#chat-model-name').textContent = m ? m.name : 'Pick a model';
+  $('#chat-model-origin').textContent = m ? `${m.creator} (${m.origin_country})` : '';
+  const box = $('#chat-messages');
+  if (!state.chatMessages.length) {
+    box.innerHTML = `<div style="color:var(--muted);font-size:14px;">Ready to chat with <strong style="color:var(--accent)">${esc(m ? m.name : 'your local model')}</strong>! Everything runs privately on your computer and auto-saves to Saved Chats.</div>`;
+    return;
+  }
+  box.innerHTML = state.chatMessages.map(msg => `
+    <div class="msg ${msg.role === 'user' ? 'user' : 'assistant'}">
+      <div class="msg-who">${msg.role === 'user' ? 'You' : esc(m ? m.name : 'Model')}</div>
+      <div>${esc(msg.content)}</div>
+    </div>
+  `).join('') + (state.busyChat ? `<div class="msg assistant"><div class="msg-who">${esc(m ? m.name : 'Model')}</div><div style="color:var(--muted);font-style:italic;">Pondering...</div></div>` : '');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendChat() {
+  if (state.busyChat || !state.chatModelId) return;
+  const text = $('#chat-input').value.trim();
+  if (!text) return;
+  $('#chat-input').value = '';
+  state.chatMessages.push({ role: 'user', content: text });
+  state.busyChat = true;
+  $('#chat-status').textContent = 'Pondering...';
+  setDaphne('thinking', 'Pondering your question...');
+  renderChat();
+
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: state.chatSessionId,
+        model_id: state.chatModelId,
+        messages: state.chatMessages
+      })
+    });
+    const out = await res.json();
+    state.chatSessionId = out.session_id || state.chatSessionId;
+    state.chatMessages.push({ role: 'assistant', content: out.reply || 'No reply received.' });
+    $('#chat-status').textContent = out.saved_ok ? 'Saved.' : '';
+    if (out.sessions) state.data.sessions = out.sessions;
+    setDaphne('idle', '');
+  } catch (e) {
+    state.chatMessages.push({ role: 'assistant', content: 'Could not reach Dhampir server.' });
+    setDaphne('idle', 'Oops, lost connection to the server.');
+  } finally {
+    state.busyChat = false;
+    renderChat();
+  }
+}
+
+$('#btn-send').addEventListener('click', sendChat);
+$('#chat-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+});
+$('#btn-new-chat').addEventListener('click', () => {
+  state.chatSessionId = '';
+  state.chatMessages = [];
+  $('#chat-status').textContent = 'New chat started.';
+  renderChat();
+});
+$('#btn-chat-history').addEventListener('click', () => switchTab('history'));
+
+function renderHistory() {
+  const el = $('#view-history');
+  const sessions = state.data?.sessions || [];
+  if (!sessions.length) {
+    el.innerHTML = `<div class="card"><div class="card-title">No saved chats yet</div><div class="card-meta">Start chatting with any model and Dhampir saves it here automatically — shared with the TUI!</div></div>`;
+    return;
+  }
+  el.innerHTML = sessions.map(s => `
+    <div class="hist-card">
+      <div>
+        <div class="card-title">${esc(s.title)}</div>
+        <div class="card-meta">Model: ${esc(s.model_id)} · ${s.messages.length} messages</div>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn primary" data-resume="${esc(s.id)}">Resume</button>
+        <button class="btn danger" data-del="${esc(s.id)}">Delete</button>
+      </div>
+    </div>
+  `).join('');
+  $$('[data-resume]').forEach(b => b.addEventListener('click', () => {
+    const s = sessions.find(x => x.id === b.dataset.resume);
+    if (!s) return;
+    state.chatSessionId = s.id;
+    state.chatModelId = s.model_id;
+    state.chatMessages = s.messages.map(m => ({ role: m.role, content: m.content }));
+    switchTab('chat');
+  }));
+  $$('[data-del]').forEach(b => b.addEventListener('click', async () => {
+    const res = await fetch('/api/sessions/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: b.dataset.del })
+    });
+    const out = await res.json();
+    if (out.sessions) state.data.sessions = out.sessions;
+    renderHistory();
+  }));
+}
+
+async function searchHF() {
+  const q = $('#hf-search').value.trim();
+  $('#hf-status').textContent = 'Searching Hugging Face Hub...';
+  setDaphne('thinking', 'Searching Hugging Face Hub...');
+  try {
+    const res = await fetch(`/api/hf/search?q=${encodeURIComponent(q)}`);
+    const out = await res.json();
+    const items = Array.isArray(out) ? out : [];
+    $('#hf-status').textContent = items.length ? `Showing ${items.length} popular GGUF models from Hugging Face Hub.` : 'No models found. Try another search.';
+    $('#hf-results').innerHTML = items.map(m => `
+      <div class="card">
+        <div class="card-top">
+          <a href="https://huggingface.co/${esc(m.id)}" target="_blank" rel="noreferrer" class="card-title" style="font-size:14px;">${esc(m.id)}</a>
+        </div>
+        <div class="card-meta">Downloads: ${(m.downloads||0).toLocaleString()} · Likes: ${(m.likes||0).toLocaleString()}</div>
+        <div class="code-box" style="margin-top:6px;">ollama run hf.co/${esc(m.id)}</div>
+        <div class="code-box" style="margin-top:4px;">lms get ${esc(m.id)}</div>
+      </div>
+    `).join('');
+  } catch (e) {
+    $('#hf-status').textContent = 'Could not reach Hugging Face Hub.';
+  } finally {
+    setDaphne('idle', '');
+  }
+}
+$('#btn-hf-search').addEventListener('click', searchHF);
+$('#hf-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') searchHF(); });
+
+$('#btn-rescan').addEventListener('click', async () => {
+  setDaphne('thinking', 'Rescanning your hardware...');
+  await loadState();
+  setDaphne('idle', 'Hardware & installed models refreshed!');
+});
+
+loadState();
+</script>
+</body>
+</html>
+"#
+}

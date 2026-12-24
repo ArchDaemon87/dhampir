@@ -1,0 +1,344 @@
+namespace dhampir
+
+@derive(std.Json)
+pub struct WebHardware {
+    ram_mb: u64,
+    vram_mb: u64,
+    gpu_name: str,
+    cpu_cores: u64,
+    unified_memory: bool,
+}
+
+@derive(std.Json)
+pub struct WebBackends {
+    ollama_installed: bool,
+    lmstudio_installed: bool,
+}
+
+@derive(std.Json)
+pub struct WebModel {
+    id: str,
+    name: str,
+    creator: str,
+    origin_country: str,
+    category: str,
+    params_label: str,
+    size: str,
+    context_k: u64,
+    summary: str,
+    best_for: str,
+    tradeoff: str,
+    fit: str,
+    run_mode: str,
+    reason: str,
+    ollama_tag: str,
+    lmstudio_id: str,
+    huggingface_id: str,
+    huggingface_url: str,
+    installed: bool,
+}
+
+@derive(std.Json)
+pub struct WebState {
+    hardware: WebHardware,
+    backends: WebBackends,
+    models: std.Vec<WebModel>,
+    sessions: std.Vec<ChatSession>,
+}
+
+@derive(std.Json)
+pub struct WebChatReq {
+    session_id: str,
+    model_id: str,
+    messages: std.Vec<ChatMessage>,
+}
+
+@derive(std.Json)
+pub struct WebChatResp {
+    session_id: str,
+    reply: str,
+    saved_ok: bool,
+    sessions: std.Vec<ChatSession>,
+}
+
+@derive(std.Json)
+pub struct WebInstallReq {
+    model_id: str,
+}
+
+@derive(std.Json)
+pub struct WebInstallResp {
+    ok: bool,
+    error: str,
+}
+
+@derive(std.Json)
+pub struct WebDeleteReq {
+    id: str,
+}
+
+@derive(std.Json)
+pub struct WebDeleteResp {
+    ok: bool,
+    sessions: std.Vec<ChatSession>,
+}
+
+fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Fs } {
+    let hw = HardwareProbe.probe()
+    let bs = detect_backends()
+    let installed_tags = detect_installed_models()
+    let recs = recommend_models(hw, all_models())
+    let models = std.Vec.new<WebModel>()
+    for r in recs {
+        let m = r.model
+        models.push(WebModel {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            creator: m.creator.clone(),
+            origin_country: m.origin_country.clone(),
+            category: category_name(m.category),
+            params_label: m.params_label.clone(),
+            size: format_gb_x10(m.download_gb_x10),
+            context_k: m.context_k,
+            summary: m.summary.clone(),
+            best_for: m.best_for.clone(),
+            tradeoff: m.tradeoff.clone(),
+            fit: fit_label(r.fit),
+            run_mode: r.run_mode.clone(),
+            reason: r.reason.clone(),
+            ollama_tag: m.ollama_tag.clone(),
+            lmstudio_id: m.lmstudio_id.clone(),
+            huggingface_id: m.huggingface_id.clone(),
+            huggingface_url: huggingface_url(m),
+            installed: is_model_installed(m, installed_tags),
+        })
+    }
+    let sessions = load_sessions(chats_dir())
+    WebState {
+        hardware: WebHardware {
+            ram_mb: hw.ram_mb,
+            vram_mb: hw.vram_mb,
+            gpu_name: hw.gpu_name,
+            cpu_cores: hw.cpu_cores,
+            unified_memory: hw.unified_memory,
+        },
+        backends: WebBackends {
+            ollama_installed: bs.ollama_installed,
+            lmstudio_installed: bs.lmstudio_installed,
+        },
+        models,
+        sessions,
+    }
+}
+
+fn asset_content_type(file: str) -> std.Option<str> {
+    if file == "daphne-promo.jpg" || file == "daphne-chibi.jpg" || file == "daphne-icon.jpg" {
+        .Some("image/jpeg")
+    } else if file == "dhampir.png" || file == "dhampir-icon-transparent.png" || file == "dhampir-icon-transparent-512.png" {
+        .Some("image/png")
+    } else if file == "daphne-ascii.txt" {
+        .Some("text/plain; charset=utf-8")
+    } else {
+        .None
+    }
+}
+
+fn serve_asset(file: str) -> http.Response needs { std.sys.Fs } {
+    let ct = match asset_content_type(file) {
+        .Some(t) => t,
+        .None => return http.Response.status_json(404u16),
+    }
+    let path = "assets/$file"
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return http.Response.status_json(404u16),
+    }
+    http.Response.bytes(200u16, move bytes).with_content_type(ct)
+}
+
+fn query_param_value(raw_query: str, name: str) -> str {
+    let parts = raw_query.split("&")
+    let prefix = "$name="
+    for part in parts {
+        if part.starts_with(prefix) {
+            let val: str = part[prefix.len()..part.len()].clone()
+            return val.replace("+", " ")
+        }
+    }
+    ""
+}
+
+fn sanitize_hf_query(q: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = q.len()
+    while i < n {
+        let b = q.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8
+        if ok {
+            out.push_byte(b)
+        } else if b == 32u8 {
+            out.push_str("%20")
+        }
+        i = i + 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn handle_hf_search(raw_query: str) -> http.Response needs { std.sys.Process } {
+    let q = sanitize_hf_query(query_param_value(raw_query, "q"))
+    let url = if q.is_empty() {
+        "https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=12"
+    } else {
+        "https://huggingface.co/api/models?search=$q&filter=gguf&sort=downloads&direction=-1&limit=12"
+    }
+    let args = std.Vec.new<str>()
+    args.push("-fsSL")
+    args.push("--max-time")
+    args.push("10")
+    args.push(url)
+    let cmd = std.sys.Command {
+        program: "curl",
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 12000000000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return http.Response.text(200u16, "[]").with_content_type("application/json"),
+    }
+    if out.timed_out || !(out.status is std.sys.Exit.Code { code: 0u8 }) {
+        return http.Response.text(200u16, "[]").with_content_type("application/json")
+    }
+    let trimmed = out.stdout.trim()
+    if trimmed.starts_with("[") {
+        http.Response.text(200u16, trimmed).with_content_type("application/json")
+    } else {
+        http.Response.text(200u16, "[]").with_content_type("application/json")
+    }
+}
+
+pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/", 1u32)?
+        b.add(http.Method.Get, "/assets/{file}", 2u32)?
+        b.add(http.Method.Get, "/api/state", 3u32)?
+        b.add(http.Method.Post, "/api/chat", 4u32)?
+        b.add(http.Method.Post, "/api/install", 5u32)?
+        b.add(http.Method.Post, "/api/sessions/delete", 6u32)?
+        b.add(http.Method.Get, "/api/hf/search", 7u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let rid = req.route_id()
+        if rid == 1u32 {
+            return http.Response.html(200u16, http.SafeHtml.raw_trusted(web_index_html()))
+        }
+        if rid == 2u32 {
+            let file = match req.param(0u64) {
+                .Some(f) => f,
+                .None => return http.Response.status_json(404u16),
+            }
+            return serve_asset(file)
+        }
+        if rid == 3u32 {
+            return http.Response.json(200u16, build_web_state())
+        }
+        if rid == 4u32 {
+            let body = try { req.json<WebChatReq>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let m = match find_model(body.model_id) {
+                .Some(found) => found,
+                .None => return http.Response.error_json(404u16, "not_found", "Model not found."),
+            }
+            let reply = ollama_chat_reply(m.ollama_tag, body.messages)
+            let ts = std.sys.Clock.now()
+            let sid = if body.session_id.is_empty() {
+                make_session_id(ts, body.messages.len(), m.id)
+            } else {
+                body.session_id.clone()
+            }
+            let full = clone_chat_history(body.messages)
+            full.push(ChatMessage { role: "assistant", content: reply.clone() })
+            let sess = ChatSession {
+                id: sid.clone(),
+                model_id: m.id.clone(),
+                title: make_session_title(full, m.id),
+                updated_at: ts,
+                messages: full,
+            }
+            let dir = chats_dir()
+            let saved_ok = save_session(dir, sess)
+            let sessions = load_sessions(dir)
+            return http.Response.json(200u16, WebChatResp {
+                session_id: sid,
+                reply,
+                saved_ok,
+                sessions,
+            })
+        }
+        if rid == 5u32 {
+            let body = try { req.json<WebInstallReq>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let m = match find_model(body.model_id) {
+                .Some(found) => found,
+                .None => return http.Response.json(404u16, WebInstallResp { ok: false, error: "Model not found." }),
+            }
+            let bs = detect_backends()
+            let backend = match preferred_backend(bs) {
+                .Some(b) => b,
+                .None => return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install Ollama or LM Studio first." }),
+            }
+            let ok = run_install(backend, m)
+            if ok {
+                return http.Response.json(200u16, WebInstallResp { ok: true, error: "" })
+            }
+            return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install did not finish. Check Ollama/LM Studio and your connection." })
+        }
+        if rid == 6u32 {
+            let body = try { req.json<WebDeleteReq>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let dir = chats_dir()
+            let ok = delete_session(dir, body.id)
+            let sessions = load_sessions(dir)
+            return http.Response.json(200u16, WebDeleteResp { ok, sessions })
+        }
+        if rid == 7u32 {
+            let q = try { std.text.from_utf8_slice(req.query())? } catch {
+                std.Malformed { .. } => "",
+            }
+            return handle_hf_search(q)
+        }
+        http.Response.status_json(404u16)
+    }
+}
+
+pub fn run_web(port: u16) -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    say("Dhampir Web UI running at http://127.0.0.1:$port")
+    say("Press Ctrl+C to stop.")
+    provide { DhampirWeb } {
+        let opts = http.ServeOptions {
+            addr: http.LOOPBACK,
+        }
+        let ok = try {
+            http.serve_with(port, opts, |_now: u64| http.TickAction.Continue)?
+            true
+        } catch {
+            std.sys.IoError { .. } => {
+                say("Could not start web server on port $port (is it already in use?).")
+                false
+            },
+            _ => {
+                say("Internal route configuration error.")
+                false
+            },
+        }
+        if ok { 0u8 } else { 1u8 }
+    }
+}
