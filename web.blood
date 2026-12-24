@@ -134,7 +134,12 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
 fn asset_content_type(file: str) -> std.Option<str> {
     if file == "daphne-promo.jpg" || file == "daphne-chibi.jpg" || file == "daphne-icon.jpg" {
         .Some("image/jpeg")
-    } else if file == "dhampir.png" || file == "dhampir-icon-transparent.png" || file == "dhampir-icon-transparent-512.png" {
+    } else if file == "dhampir.png"
+        || file == "dhampir-icon-transparent.png"
+        || file == "dhampir-icon-transparent-512.png"
+        || file == "daphne-chibi-idle.png"
+        || file == "daphne-chibi-thinking.png"
+        || file == "daphne-chibi-bloodbag.png" {
         .Some("image/png")
     } else if file == "daphne-ascii.txt" {
         .Some("text/plain; charset=utf-8")
@@ -319,9 +324,38 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
     }
 }
 
+fn try_open_browser(url: str) -> bool needs { std.sys.Process } {
+    if !command_exists("xdg-open") {
+        return false
+    }
+    let args = std.Vec.new<str>()
+    args.push("-c")
+    args.push("sleep 0.4 && xdg-open '$url' >/dev/null 2>&1 &")
+    let cmd = std.sys.Command {
+        program: "sh",
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 3000000000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return false }
+    out.status is std.sys.Exit.Code { code: 0u8 }
+}
+
 pub fn run_web(port: u16) -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
-    say("Dhampir Web UI running at http://127.0.0.1:$port")
-    say("Press Ctrl+C to stop.")
+    let url = "http://127.0.0.1:$port"
+    let launched = try_open_browser(url)
+    say("Dhampir Web UI is ready!")
+    if launched {
+        say("Opening your browser automatically. If it doesn't appear, copy and paste this link:")
+    } else {
+        say("Could not open a browser automatically. Copy and paste this link into your browser:")
+    }
+    say("")
+    say("  $url")
+    say("")
+    say("Keep this terminal window open while using Dhampir. Press Ctrl+C to stop.")
     provide { DhampirWeb } {
         let opts = http.ServeOptions {
             addr: http.LOOPBACK,
