@@ -907,8 +907,9 @@ async function runCompatibilityCheck(rawInput) {
     const ggufs = (info.siblings || [])
       .filter(f => f.rfilename && f.rfilename.toLowerCase().endsWith('.gguf') && (f.size || 0) > 100000000)
       .sort((a, b) => (a.size || 0) - (b.size || 0));
+    const isHelperFile = (fname) => /mmproj/i.test(fname) || /^dspark-/i.test(fname) || /[-_]draft[-_.]/i.test(fname);
     const isShard = (fname) => /-\d{5}-of-\d{5}\.gguf$/i.test(fname);
-    const modelFiles = ggufs.filter(f => !/mmproj/i.test(f.rfilename) && !isShard(f.rfilename));
+    const modelFiles = ggufs.filter(f => !isHelperFile(f.rfilename) && !isShard(f.rfilename));
     const shardFiles = ggufs.filter(f => isShard(f.rfilename));
     const preferred = modelFiles.find(f => /q4_k_m|iq4_xs|q4_k_s/i.test(f.rfilename)) || modelFiles[0];
     let bestFit = preferred ? estimateFitForBytes(preferred.size) : null;
@@ -957,16 +958,19 @@ async function runCompatibilityCheck(rawInput) {
           <div class="sec-label">GGUF Files Found (${ggufs.length})</div>
           <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
             ${ggufs.slice(0, 14).map(f => {
-              const isHelper = /mmproj/i.test(f.rfilename);
+              const isVision = /mmproj/i.test(f.rfilename);
+              const isDraft = /^dspark-/i.test(f.rfilename) || /[-_]draft[-_.]/i.test(f.rfilename);
               const shardMatch = f.rfilename.match(/-(\d{5})-of-(\d{5})\.gguf$/i);
               const ff = estimateFitForBytes(f.size);
               const q = extractQuant(f.rfilename);
-              const badgeHtml = isHelper
+              const badgeHtml = isVision
                 ? `<span class="badge CHECK SIZE">VISION ADD-ON</span>`
+                : isDraft
+                ? `<span class="badge CHECK SIZE">DRAFT ADD-ON</span>`
                 : shardMatch
                 ? `<span class="badge TOO LARGE">SHARD ${parseInt(shardMatch[1],10)}/${parseInt(shardMatch[2],10)}</span>`
                 : `<span class="badge ${esc(ff.fit)}">${esc(ff.fit)}</span>`;
-              const btnHtml = (isHelper || shardMatch)
+              const btnHtml = (isVision || isDraft || shardMatch)
                 ? ''
                 : `<button class="btn primary" style="padding:4px 10px;font-size:11.5px;" data-hf-repo="${esc(repo)}" data-hf-quant="${esc(q)}" data-hf-file="${esc(f.rfilename)}">Install</button>`;
               return `<div class="file-row"><span class="fname">${esc(f.rfilename)}</span><span style="display:flex;align-items:center;gap:8px;white-space:nowrap;"><span style="color:var(--muted)">${ff.gb.toFixed(1)} GB</span>${badgeHtml}${btnHtml}</span></div>`;
@@ -986,6 +990,23 @@ async function runCompatibilityCheck(rawInput) {
   } finally {
     setDaphne('idle', '');
   }
+}
+
+function humanizeInstallError(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (s.includes('not available in the repository') || s.includes('use another tag')) {
+    return "Download cancelled: this specific file isn't available as a standalone model for Ollama. Try a standard version like Q4_K_M, or pick a different model.";
+  }
+  if (s.includes('file does not exist') || s.includes('not found') || s.includes('404')) {
+    return "Download cancelled: Ollama couldn't find this model on Hugging Face. Double-check the link or try another version.";
+  }
+  if (s.includes('no space left')) {
+    return "Download cancelled: your computer ran out of free disk space.";
+  }
+  if (s.includes('connection refused') || s.includes('could not reach ollama')) {
+    return "Download cancelled: Ollama isn't responding right now. Click Rescan Hardware or restart Dhampir.";
+  }
+  return raw || "Download cancelled: please try a standard version like Q4_K_M or another model.";
 }
 
 async function installHfModel(repo, quant, fname) {
@@ -1024,8 +1045,11 @@ async function installHfModel(repo, quant, fname) {
       setDaphne('idle', `Installed ${label}!`);
       await loadState();
     } else {
-      if (sEl) sEl.textContent = out.error || 'Install failed.';
-      setDaphne('idle', 'Install did not finish — check Ollama/connection.');
+      if (pEl) pEl.textContent = '0%';
+      if (fEl) fEl.style.width = '0%';
+      const friendly = humanizeInstallError(out.error);
+      if (sEl) sEl.textContent = friendly;
+      setDaphne('idle', 'Download cancelled — try a standard Q4_K_M file or another model.');
     }
   } catch (e) {
     clearInterval(timer);
