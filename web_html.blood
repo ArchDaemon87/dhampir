@@ -907,12 +907,18 @@ async function runCompatibilityCheck(rawInput) {
     const ggufs = (info.siblings || [])
       .filter(f => f.rfilename && f.rfilename.toLowerCase().endsWith('.gguf') && (f.size || 0) > 100000000)
       .sort((a, b) => (a.size || 0) - (b.size || 0));
-    const preferred = ggufs.find(f => /q4_k_m|iq4_xs|q4_k_s/i.test(f.rfilename)) || ggufs[0];
+    const modelFiles = ggufs.filter(f => !/mmproj/i.test(f.rfilename));
+    const preferred = modelFiles.find(f => /q4_k_m|iq4_xs|q4_k_s/i.test(f.rfilename)) || modelFiles[0] || ggufs[0];
     const bestFit = preferred ? estimateFitForBytes(preferred.size) : estimateFitFromName(repo);
     const chips = decodeModelName(repo);
     const verdictLabel = bestFit
       ? (bestFit.fit === 'GREAT FIT' ? 'YES — GREAT FIT' : bestFit.fit === 'GOOD FIT' ? 'YES — GOOD FIT' : bestFit.fit === 'TIGHT FIT' ? 'MAYBE — TIGHT FIT' : 'NO — TOO LARGE')
       : 'CHECK FILE SIZE';
+
+    const extractQuant = (fname) => {
+      const m = fname.match(/(IQ\d_[A-Z0-9_]+|Q\d_[A-Z0-9_]+|Q\d|BF16|F16|MXFP4|UD-IQ\d_[A-Z0-9_]+)/i);
+      return m ? m[1] : '';
+    };
 
     out.innerHTML = `
       <div class="verdict-box">
@@ -930,13 +936,25 @@ async function runCompatibilityCheck(rawInput) {
           <div class="sec-label">Name Breakdown</div>
           <div class="chip-row">${chips.map(c => `<div class="name-chip"><div class="tok">${esc(c.tok)}</div><div class="kind">${esc(c.kind)}</div><div class="desc">${esc(c.desc)}</div></div>`).join('')}</div>
         </div>
+        <div class="prog-wrap" id="hf-install-prog">
+          <div class="prog-row"><span id="hf-prog-status">Preparing...</span><strong id="hf-prog-pct">0%</strong></div>
+          <div class="prog-bar"><div class="prog-fill" id="hf-prog-fill"></div></div>
+        </div>
         ${ggufs.length ? `
         <div>
           <div class="sec-label">GGUF Files Found (${ggufs.length})</div>
           <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
-            ${ggufs.slice(0, 12).map(f => {
+            ${ggufs.slice(0, 14).map(f => {
+              const isHelper = /mmproj/i.test(f.rfilename);
               const ff = estimateFitForBytes(f.size);
-              return `<div class="file-row"><span class="fname">${esc(f.rfilename)}</span><span style="display:flex;align-items:center;gap:8px;white-space:nowrap;"><span style="color:var(--muted)">${ff.gb.toFixed(1)} GB</span><span class="badge ${esc(ff.fit)}">${esc(ff.fit)}</span></span></div>`;
+              const q = extractQuant(f.rfilename);
+              const badgeHtml = isHelper
+                ? `<span class="badge CHECK SIZE">VISION ADD-ON</span>`
+                : `<span class="badge ${esc(ff.fit)}">${esc(ff.fit)}</span>`;
+              const btnHtml = isHelper
+                ? ''
+                : `<button class="btn primary" style="padding:4px 10px;font-size:11.5px;" data-hf-repo="${esc(repo)}" data-hf-quant="${esc(q)}" data-hf-file="${esc(f.rfilename)}">Install</button>`;
+              return `<div class="file-row"><span class="fname">${esc(f.rfilename)}</span><span style="display:flex;align-items:center;gap:8px;white-space:nowrap;"><span style="color:var(--muted)">${ff.gb.toFixed(1)} GB</span>${badgeHtml}${btnHtml}</span></div>`;
             }).join('')}
           </div>
         </div>` : ''}
@@ -947,10 +965,59 @@ async function runCompatibilityCheck(rawInput) {
         </div>
       </div>
     `;
+    $$('[data-hf-repo]').forEach(btn => btn.addEventListener('click', () => installHfModel(btn.dataset.hfRepo, btn.dataset.hfQuant, btn.dataset.hfFile)));
   } catch (e) {
     out.innerHTML = `<div class="card"><div class="card-title">Error checking link</div><div class="card-meta">Could not reach the Dhampir server.</div></div>`;
   } finally {
     setDaphne('idle', '');
+  }
+}
+
+async function installHfModel(repo, quant, fname) {
+  if (state.busyInstall) return;
+  state.busyInstall = true;
+  const wrap = $('#hf-install-prog');
+  if (wrap) wrap.classList.add('show');
+  const label = quant ? `${repo}:${quant}` : repo;
+  const sEl = $('#hf-prog-status'), pEl = $('#hf-prog-pct'), fEl = $('#hf-prog-fill');
+  if (sEl) sEl.textContent = `Downloading ${fname || label}...`;
+  if (pEl) pEl.textContent = '10%';
+  if (fEl) fEl.style.width = '10%';
+  setDaphne('sipping', `*sip* Downloading ${label}...`);
+
+  let fakePct = 10;
+  const timer = setInterval(() => {
+    if (fakePct < 92) {
+      fakePct += Math.max(1, Math.round((95 - fakePct) * 0.08));
+      const p = $('#hf-prog-pct'), f = $('#hf-prog-fill');
+      if (p && f) { p.textContent = fakePct + '%'; f.style.width = fakePct + '%'; }
+    }
+  }, 600);
+
+  try {
+    const res = await fetch('/api/install/hf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo, quant })
+    });
+    const out = await res.json();
+    clearInterval(timer);
+    if (out.ok) {
+      if (pEl) pEl.textContent = '100%';
+      if (fEl) fEl.style.width = '100%';
+      if (sEl) sEl.textContent = `Installed ${label}! Ready in Ollama.`;
+      setDaphne('idle', `Installed ${label}!`);
+      await loadState();
+    } else {
+      if (sEl) sEl.textContent = out.error || 'Install failed.';
+      setDaphne('idle', 'Install did not finish — check Ollama/connection.');
+    }
+  } catch (e) {
+    clearInterval(timer);
+    if (sEl) sEl.textContent = 'Could not reach Dhampir server.';
+    setDaphne('idle', 'Lost connection to Dhampir server.');
+  } finally {
+    state.busyInstall = false;
   }
 }
 

@@ -294,6 +294,31 @@ fn handle_hf_info(raw_query: str) -> http.Response needs { std.sys.Process } {
     }
 }
 
+@derive(std.Json)
+pub struct WebInstallHfReq {
+    repo: str,
+    quant: str,
+}
+
+fn sanitize_hf_tag(raw: str) -> str {
+    let s = raw.trim()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8
+        if ok {
+            out.push_byte(b)
+        }
+        i = i + 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
 pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(http.Method.Get, "/", 1u32)?
@@ -304,6 +329,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
         b.add(http.Method.Post, "/api/sessions/delete", 6u32)?
         b.add(http.Method.Get, "/api/hf/search", 7u32)?
         b.add(http.Method.Get, "/api/hf/info", 8u32)?
+        b.add(http.Method.Post, "/api/install/hf", 9u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -394,6 +420,49 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 std.Malformed { .. } => "",
             }
             return handle_hf_info(q)
+        }
+        if rid == 9u32 {
+            let body = try { req.json<WebInstallHfReq>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let repo = sanitize_hf_repo(body.repo)
+            if repo.is_empty() {
+                return http.Response.json(400u16, WebInstallResp { ok: false, error: "Invalid Hugging Face repo." })
+            }
+            let quant = sanitize_hf_tag(body.quant)
+            let ollama_tag = if quant.is_empty() {
+                "hf.co/$repo"
+            } else {
+                "hf.co/$repo:$quant"
+            }
+            let tmp_model = ModelSpec {
+                id: repo.clone(),
+                name: repo.clone(),
+                creator: "Hugging Face Hub",
+                origin_country: "Community",
+                category: Category.General,
+                params_label: "",
+                download_gb_x10: 0u64,
+                context_k: 0u64,
+                min_vram_mb: 0u64,
+                min_ram_mb: 0u64,
+                summary: "",
+                best_for: "",
+                tradeoff: "",
+                ollama_tag,
+                lmstudio_id: repo.clone(),
+                huggingface_id: repo,
+            }
+            let bs = detect_backends()
+            let backend = match preferred_backend(bs) {
+                .Some(b) => b,
+                .None => return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install Ollama or LM Studio first." }),
+            }
+            let ok = run_install(backend, tmp_model)
+            if ok {
+                return http.Response.json(200u16, WebInstallResp { ok: true, error: "" })
+            }
+            return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install did not finish. Check Ollama and your connection." })
         }
         http.Response.status_json(404u16)
     }
