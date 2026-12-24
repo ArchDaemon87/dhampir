@@ -1284,6 +1284,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
     let hw = HardwareProbe.probe()
     let bs = detect_backends()
     let dir = chats_dir()
+    let pdir = dhampir_data_dir()
     let saved_sessions = load_sessions(dir)
     let installed_tags = detect_installed_models()
     let screen = TuiScreen.Browse
@@ -1362,7 +1363,9 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                 let seq: u64 = session_seq
                 loop {
                     let req = try { req_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
-                    let reply = ollama_chat_reply(req.tag, req.history)
+                    let sys_prompt = build_system_prompt(load_active_persona(pdir), load_soul_md(pdir))
+                    let with_sys = apply_system_prompt(req.history, sys_prompt)
+                    let reply = ollama_chat_reply(req.tag, with_sys)
                     let ts = std.sys.Clock.now()
                     let sid = if req.session_id.is_empty() {
                         seq = seq + 1u64

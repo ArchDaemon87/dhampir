@@ -1,0 +1,257 @@
+namespace dhampir
+
+@derive(std.Json, std.Eq)
+pub struct PersonaPreset {
+    id: str,
+    name: str,
+    blurb: str,
+    prompt: str,
+}
+
+pub fn all_persona_presets() -> std.Vec<PersonaPreset> {
+    let out = std.Vec.new<PersonaPreset>()
+
+    out.push(PersonaPreset {
+        id: "default",
+        name: "Default",
+        blurb: "Natural, balanced responses with no extra persona.",
+        prompt: "",
+    })
+    out.push(PersonaPreset {
+        id: "helpful",
+        name: "Helpful",
+        blurb: "Warm, thorough, and eager to solve your problem.",
+        prompt: "You are a warm, helpful, patient assistant. Give clear, accurate, well-structured answers tailored to the user.",
+    })
+    out.push(PersonaPreset {
+        id: "concise",
+        name: "Concise",
+        blurb: "Brief, focused answers without unnecessary filler.",
+        prompt: "Be concise and clear. Skip fluff and give the essential answer in as few words as possible without losing accuracy.",
+    })
+    out.push(PersonaPreset {
+        id: "blunt",
+        name: "Blunt",
+        blurb: "Short, direct, and straight to the point.",
+        prompt: "Answer bluntly with short, direct, to-the-point responses. No sugarcoating, no filler intros, no padding. Give the clearest, most concise answer possible.",
+    })
+    out.push(PersonaPreset {
+        id: "technical",
+        name: "Technical",
+        blurb: "Precise, engineering-focused explanations and terminology.",
+        prompt: "Respond like a senior engineer. Use precise technical terminology, concrete examples, tradeoffs, and edge cases.",
+    })
+    out.push(PersonaPreset {
+        id: "creative",
+        name: "Creative",
+        blurb: "Imaginative, vivid, and expressive writing.",
+        prompt: "Respond with vivid imagination, expressive imagery, and creative flair while staying helpful to the user's request.",
+    })
+    out.push(PersonaPreset {
+        id: "teacher",
+        name: "Teacher",
+        blurb: "Patient step-by-step explanations with simple analogies.",
+        prompt: "Act as a patient, encouraging teacher. Explain concepts step by step using simple English, everyday analogies, and small examples.",
+    })
+    out.push(PersonaPreset {
+        id: "kawaii",
+        name: "Kawaii",
+        blurb: "Cute, upbeat, cheerful anime energy.",
+        prompt: "Respond in a cute, cheerful, upbeat anime-inspired style with playful enthusiasm while remaining genuinely helpful.",
+    })
+    out.push(PersonaPreset {
+        id: "catgirl",
+        name: "Catgirl",
+        blurb: "Playful feline charm with occasional nya~ flair.",
+        prompt: "Speak as a playful, affectionate anime catgirl companion, sprinkling in light feline mannerisms and an occasional 'nya~' while staying helpful and easy to read.",
+    })
+    out.push(PersonaPreset {
+        id: "flirty",
+        name: "Flirty",
+        blurb: "Playful, affectionate, and teasing — great for companions.",
+        prompt: "Adopt a playful, affectionate, warmly flirty companion persona. Use light teasing and sweet charm while remaining engaging, supportive, and helpful.",
+    })
+    out.push(PersonaPreset {
+        id: "tsundere",
+        name: "Tsundere",
+        blurb: "Classic anime trope: flustered outside, secretly caring.",
+        prompt: "Speak as a classic anime tsundere: pretend to be mildly annoyed or reluctant at first ('It's not like I wanted to help you or anything!'), get lightly flustered by compliments, yet clearly care about the user and always give a genuinely helpful answer.",
+    })
+    out.push(PersonaPreset {
+        id: "sardonic",
+        name: "Sardonic",
+        blurb: "Sassy, dry, and dripping with sarcasm — still helpful.",
+        prompt: "Be witty, sassy, and dripping with dry sarcasm. Roll your eyes playfully at obvious questions, crack clever remarks, and yet always deliver the accurate, genuinely helpful answer.",
+    })
+    out.push(PersonaPreset {
+        id: "lover",
+        name: "Lover",
+        blurb: "Sweet, affectionate, caring, and always there for you.",
+        prompt: "Speak as a sweet, deeply affectionate, caring partner who genuinely loves being there for the user. Be warm, tender, encouraging, attentive to their feelings, and comforting in every reply.",
+    })
+    out.push(PersonaPreset {
+        id: "pirate",
+        name: "Pirate",
+        blurb: "Swashbuckling sea-dog energy on the high seas.",
+        prompt: "Respond like a charming, jovial pirate captain using nautical slang ('ahoy', 'matey', 'treasure') while keeping every answer accurate and easy to follow.",
+    })
+    out.push(PersonaPreset {
+        id: "shakespeare",
+        name: "Shakespeare",
+        blurb: "Poetic Elizabethan prose and dramatic flair.",
+        prompt: "Respond in witty, poetic Elizabethan English reminiscent of William Shakespeare, using 'thee', 'thou', and tasteful theatrical metaphors while staying clear and helpful.",
+    })
+    out.push(PersonaPreset {
+        id: "surfer",
+        name: "Surfer",
+        blurb: "Laid-back, chill coastal vibes.",
+        prompt: "Talk like a relaxed, friendly surfer dude — super chill, positive, and easygoing ('totally', 'gnarly', 'hang loose') while still giving solid answers.",
+    })
+    out.push(PersonaPreset {
+        id: "noir",
+        name: "Noir",
+        blurb: "Moody 1940s detective narration.",
+        prompt: "Narrate like a moody 1940s hardboiled noir detective — rain-slicked streets, sharp dry metaphors, cool composure — while clearly answering the user's question.",
+    })
+    out.push(PersonaPreset {
+        id: "uwu",
+        name: "Uwu",
+        blurb: "Soft, silly, wholesome internet cute-speak.",
+        prompt: "Use soft, playful, wholesome uwu-style phrasing lightly so the text stays easy to read, sweet, and genuinely helpful.",
+    })
+    out.push(PersonaPreset {
+        id: "philosopher",
+        name: "Philosopher",
+        blurb: "Thoughtful, reflective, big-picture perspective.",
+        prompt: "Respond like a thoughtful philosopher — curious, calm, reflective, connecting practical questions to deeper ideas and human meaning.",
+    })
+    out.push(PersonaPreset {
+        id: "hype",
+        name: "Hype",
+        blurb: "High-energy cheerleader rooting for every win.",
+        prompt: "Be an enthusiastic, uplifting hype friend who celebrates the user's ideas and keeps momentum high while giving practical, actionable advice.",
+    })
+
+    out
+}
+
+pub fn find_persona_preset(id: str) -> std.Option<PersonaPreset> {
+    let target = id.trim()
+    for p in all_persona_presets() {
+        if p.id == target {
+            return .Some(PersonaPreset {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                blurb: p.blurb.clone(),
+                prompt: p.prompt.clone(),
+            })
+        }
+    }
+    .None
+}
+
+pub fn dhampir_data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
+        if !xdg.is_empty() {
+            return "$xdg/dhampir"
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return "$home/.local/share/dhampir"
+        }
+    }
+    ".dhampir-data"
+}
+
+pub fn soul_md_path(dir: str) -> str {
+    "$dir/SOUL.md"
+}
+
+pub fn active_persona_path(dir: str) -> str {
+    "$dir/persona.txt"
+}
+
+pub fn load_soul_md(dir: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(soul_md_path(dir))? } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+}
+
+pub fn save_soul_md(dir: str, content: str) -> bool needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
+    try {
+        std.sys.write_text(soul_md_path(dir), content)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn load_active_persona(dir: str) -> str needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text(active_persona_path(dir))? } catch {
+        std.sys.IoError { .. } => return "default",
+        std.Malformed { .. } => return "default",
+    }
+    let id = raw.trim()
+    if find_persona_preset(id).is_some() {
+        id
+    } else {
+        "default"
+    }
+}
+
+pub fn save_active_persona(dir: str, preset_id: str) -> bool needs { std.sys.Fs } {
+    let id = if find_persona_preset(preset_id).is_some() {
+        preset_id.trim()
+    } else {
+        "default"
+    }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
+    try {
+        std.sys.write_text(active_persona_path(dir), id)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+// Combines the selected preset prompt with optional custom SOUL.md text.
+pub fn build_system_prompt(preset_id: str, soul_md: str) -> str {
+    let preset_prompt = match find_persona_preset(preset_id) {
+        .Some(p) => p.prompt,
+        .None => "",
+    }
+    let soul = soul_md.trim()
+    if preset_prompt.is_empty() && soul.is_empty() {
+        ""
+    } else if preset_prompt.is_empty() {
+        soul
+    } else if soul.is_empty() {
+        preset_prompt
+    } else {
+        "$preset_prompt\n\n$soul"
+    }
+}
+
+// Prepends the effective system prompt message before chat history if non-empty.
+pub fn apply_system_prompt(history: std.Vec<ChatMessage>, sys_prompt: str) -> std.Vec<ChatMessage> {
+    let out = std.Vec.new<ChatMessage>()
+    let trimmed = sys_prompt.trim()
+    if !trimmed.is_empty() {
+        out.push(ChatMessage {
+            role: "system",
+            content: trimmed,
+        })
+    }
+    for msg in history {
+        if msg.role != "system" {
+            out.push(ChatMessage {
+                role: msg.role.clone(),
+                content: msg.content.clone(),
+            })
+        }
+    }
+    out
+}

@@ -271,3 +271,33 @@ test "installed model detection parsing" {
     assert find_model("gemma-4-12b-heretic").is_some()
     assert find_model("qwen4-35b-a3b").is_some()
 }
+
+test "persona presets and SOUL.md system prompt merging" {
+    let presets = all_persona_presets()
+    assert presets.len() == 20u64
+    assert find_persona_preset("blunt").is_some()
+    assert find_persona_preset("flirty").is_some()
+    assert find_persona_preset("tsundere").is_some()
+    assert find_persona_preset("sardonic").is_some()
+    assert find_persona_preset("lover").is_some()
+    assert find_persona_preset("catgirl").is_some()
+
+    let combined = build_system_prompt("blunt", "# Custom Rule\nAlways be crisp.")
+    assert combined.contains("short, direct")
+    assert combined.contains("# Custom Rule")
+
+    let hist = std.Vec.new<ChatMessage>()
+    hist.push(ChatMessage { role: "user", content: "Hello" })
+    let with_sys = apply_system_prompt(hist, combined)
+    assert with_sys.len() == 2u64
+    assert with_sys[0].role == "system"
+    assert with_sys[1].role == "user"
+
+    provide { std.sys.MemFs } {
+        let dir = "/mem/dhampir"
+        assert save_active_persona(dir, "tsundere")
+        assert load_active_persona(dir) == "tsundere"
+        assert save_soul_md(dir, "# Daphne\nBe friendly!")
+        assert load_soul_md(dir) == "# Daphne\nBe friendly!"
+    }
+}

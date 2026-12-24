@@ -220,6 +220,41 @@ pub fn web_index_html() -> str {
   .file-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 10px; background: rgba(10,8,16,.72); border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; }
   .file-row .fname { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+  /* Personality & SOUL.md Styles */
+  .persona-layout { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 14px; flex: 1; min-height: 0; }
+  .persona-list { background: var(--surface); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: var(--radius); overflow-y: auto; display: flex; flex-direction: column; }
+  .persona-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 16px; border-bottom: 1px solid rgba(148,118,146,.16);
+    cursor: pointer; transition: .15s;
+  }
+  .persona-row:last-child { border-bottom: none; }
+  .persona-row:hover { background: var(--surface-hi); }
+  .persona-row.active { background: rgba(219,84,114,.14); }
+  .persona-name { font-weight: 700; font-size: 14px; color: var(--text); }
+  .persona-blurb { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .persona-radio {
+    width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0;
+    border: 2px solid var(--border); display: flex; align-items: center; justify-content: center;
+    font-size: 11px; color: transparent; transition: .15s;
+  }
+  .persona-row.active .persona-radio {
+    background: var(--accent); border-color: var(--accent-hi); color: #121218;
+    box-shadow: 0 0 12px rgba(219,84,114,.55);
+  }
+  .soul-panel {
+    background: var(--surface); backdrop-filter: blur(12px); border: 1px solid rgba(219,84,114,.45);
+    border-radius: var(--radius); padding: 18px; display: flex; flex-direction: column; gap: 10px; min-height: 0;
+  }
+  .soul-editor {
+    flex: 1; min-height: 220px; width: 100%; resize: vertical;
+    background: rgba(10, 8, 16, 0.85); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px; line-height: 1.55; outline: none;
+  }
+  .soul-editor:focus { border-color: var(--accent); box-shadow: 0 0 12px rgba(219,84,114,.22); }
+  @media (max-width: 900px) { .persona-layout { grid-template-columns: 1fr; } }
+
   /* Desktop-Pet Daphne (real transparent chibi sprites!) */
   .daphne-pet { position: fixed; right: 20px; bottom: 10px; display: flex; flex-direction: column; align-items: flex-end; z-index: 50; pointer-events: none; }
   .daphne-bubble { background: var(--surface-hi); border: 1px solid var(--accent); color: var(--text); font-size: 12px; padding: 7px 11px; border-radius: 12px; margin-bottom: 4px; max-width: 230px; box-shadow: 0 8px 24px rgba(0,0,0,.45); opacity: 0; transform: translateY(6px); transition: .25s ease; }
@@ -282,6 +317,7 @@ pub fn web_index_html() -> str {
       <button class="tab" data-tab="history">Saved Chats</button>
       <button class="tab" data-tab="hf">Hugging Face Hub</button>
       <button class="tab" data-tab="check">Will this run?</button>
+      <button class="tab" data-tab="personality">Personality</button>
       <button class="tab" data-tab="wiki">Wiki</button>
     </div>
     <button class="btn" id="btn-rescan">Rescan Hardware</button>
@@ -315,6 +351,7 @@ pub fn web_index_html() -> str {
           <span id="chat-model-origin" style="color:var(--muted);font-size:13px;margin-left:8px;"></span>
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
+          <button class="pill" id="chat-style-pill" style="cursor:pointer;" title="Click to change personality">Style: Default</button>
           <span id="chat-status" style="font-size:12px;color:var(--muted);"></span>
           <button class="btn" id="btn-new-chat">New Chat</button>
           <button class="btn" id="btn-chat-history">Saved Chats</button>
@@ -351,6 +388,31 @@ pub fn web_index_html() -> str {
         </div>
       </div>
       <div id="check-result"></div>
+    </section>
+
+    <!-- Personality & SOUL.md View -->
+    <section class="view list-view" id="view-personality" style="overflow:hidden;">
+      <div class="card" style="cursor:default;">
+        <div class="card-title" style="font-size:20px;">Conversation style</div>
+        <div class="card-meta" style="margin:2px 0 0;">Choose a personality preset for every chat, and refine it further with your own <code>SOUL.md</code>. Both the Web UI and TUI use this automatically.</div>
+      </div>
+      <div class="persona-layout">
+        <div class="persona-list" id="persona-list"></div>
+        <div class="soul-panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <div class="sec-label" style="margin:0;">SOUL.md (custom persona &amp; rules)</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:2px;">Optional markdown added on top of the selected preset. Saved locally to your machine.</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span id="persona-status" style="font-size:12px;color:var(--great);"></span>
+              <button class="btn" id="btn-soul-template">Starter Template</button>
+              <button class="btn primary" id="btn-save-persona">Save Personality</button>
+            </div>
+          </div>
+          <textarea class="soul-editor" id="soul-editor" placeholder="Describe your agent's role, tone, mission, and rules in Markdown..."></textarea>
+        </div>
+      </div>
     </section>
 
     <!-- Wiki / Model Name Decoder View -->
@@ -503,6 +565,7 @@ function switchTab(name) {
   $(`#view-${name}`).classList.add('active');
   if (name === 'history') renderHistory();
   if (name === 'chat') renderChat();
+  if (name === 'personality') loadPersona();
   if (name === 'wiki') renderWikiDecoder();
 }
 $$('.tabs .tab').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
@@ -1113,7 +1176,91 @@ $('#btn-rescan').addEventListener('click', async () => {
   setDaphne('idle', 'Hardware & installed models refreshed!');
 });
 
+// --- Personality Presets & SOUL.md ---
+let personaState = { active_preset: 'default', soul_md: '', presets: [] };
+
+const SOUL_TEMPLATE = `# Companion Chat
+
+**Role:** Friendly local AI companion
+**Mission:** A cozy, private space for everyday chatting, roleplay, brainstorming, and help.
+**Tone:** Stay true to the selected conversation style, keep things natural, and remember everything stays locally on this computer.`;
+
+function updateChatStylePill() {
+  const pill = $('#chat-style-pill');
+  if (!pill) return;
+  const p = (personaState.presets || []).find(x => x.id === personaState.active_preset);
+  const name = p ? p.name : 'Default';
+  const hasSoul = (personaState.soul_md || '').trim().length > 0;
+  pill.textContent = `Style: ${name}${hasSoul ? ' + SOUL.md' : ''}`;
+}
+
+function renderPersonaList() {
+  const el = $('#persona-list');
+  if (!el) return;
+  el.innerHTML = (personaState.presets || []).map(p => `
+    <div class="persona-row ${p.id === personaState.active_preset ? 'active' : ''}" data-preset="${esc(p.id)}">
+      <div>
+        <div class="persona-name">${esc(p.name)}</div>
+        <div class="persona-blurb">${esc(p.blurb)}</div>
+      </div>
+      <div class="persona-radio">✓</div>
+    </div>
+  `).join('');
+  $$('[data-preset]').forEach(row => row.addEventListener('click', () => {
+    personaState.active_preset = row.dataset.preset;
+    renderPersonaList();
+    updateChatStylePill();
+    savePersona();
+  }));
+}
+
+async function loadPersona() {
+  try {
+    const res = await fetch('/api/persona');
+    personaState = await res.json();
+    const ed = $('#soul-editor');
+    if (ed) ed.value = personaState.soul_md || '';
+    renderPersonaList();
+    updateChatStylePill();
+  } catch (e) {}
+}
+
+async function savePersona() {
+  const ed = $('#soul-editor');
+  const payload = {
+    active_preset: personaState.active_preset || 'default',
+    soul_md: ed ? ed.value : (personaState.soul_md || '')
+  };
+  try {
+    const res = await fetch('/api/persona', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const out = await res.json();
+    personaState.active_preset = out.active_preset || payload.active_preset;
+    personaState.soul_md = out.soul_md ?? payload.soul_md;
+    updateChatStylePill();
+    const st = $('#persona-status');
+    if (st) {
+      st.textContent = out.ok ? 'Saved!' : 'Could not save.';
+      setTimeout(() => { if (st.textContent === 'Saved!') st.textContent = ''; }, 2500);
+    }
+  } catch (e) {
+    const st = $('#persona-status');
+    if (st) st.textContent = 'Save failed.';
+  }
+}
+
+if ($('#btn-save-persona')) $('#btn-save-persona').addEventListener('click', savePersona);
+if ($('#btn-soul-template')) $('#btn-soul-template').addEventListener('click', () => {
+  const ed = $('#soul-editor');
+  if (ed) ed.value = SOUL_TEMPLATE;
+});
+if ($('#chat-style-pill')) $('#chat-style-pill').addEventListener('click', () => switchTab('personality'));
+
 loadState();
+loadPersona();
 </script>
 </body>
 </html>

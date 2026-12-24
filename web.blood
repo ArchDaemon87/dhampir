@@ -302,6 +302,26 @@ pub struct WebInstallHfReq {
     quant: str,
 }
 
+@derive(std.Json)
+pub struct WebPersonaState {
+    active_preset: str,
+    soul_md: str,
+    presets: std.Vec<PersonaPreset>,
+}
+
+@derive(std.Json)
+pub struct WebPersonaSaveReq {
+    active_preset: str,
+    soul_md: str,
+}
+
+@derive(std.Json)
+pub struct WebPersonaSaveResp {
+    ok: bool,
+    active_preset: str,
+    soul_md: str,
+}
+
 fn sanitize_hf_tag(raw: str) -> str {
     let s = raw.trim()
     let out = std.bytes.Bytes.new()
@@ -332,6 +352,8 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
         b.add(http.Method.Get, "/api/hf/search", 7u32)?
         b.add(http.Method.Get, "/api/hf/info", 8u32)?
         b.add(http.Method.Post, "/api/install/hf", 9u32)?
+        b.add(http.Method.Get, "/api/persona", 10u32)?
+        b.add(http.Method.Post, "/api/persona", 11u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -357,7 +379,12 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 .Some(found) => found,
                 .None => return http.Response.error_json(404u16, "not_found", "Model not found."),
             }
-            let reply = ollama_chat_reply(m.ollama_tag, body.messages)
+            let data_dir = dhampir_data_dir()
+            let active_preset = load_active_persona(data_dir)
+            let soul = load_soul_md(data_dir)
+            let sys_prompt = build_system_prompt(active_preset, soul)
+            let messages_with_sys = apply_system_prompt(body.messages, sys_prompt)
+            let reply = ollama_chat_reply(m.ollama_tag, messages_with_sys)
             let ts = std.sys.Clock.now()
             let sid = if body.session_id.is_empty() {
                 make_session_id(ts, body.messages.len(), m.id)
@@ -478,6 +505,27 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 return http.Response.json(200u16, WebInstallResp { ok: true, error: "" })
             }
             return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install did not finish. Check LM Studio and your connection." })
+        }
+        if rid == 10u32 {
+            let data_dir = dhampir_data_dir()
+            return http.Response.json(200u16, WebPersonaState {
+                active_preset: load_active_persona(data_dir),
+                soul_md: load_soul_md(data_dir),
+                presets: all_persona_presets(),
+            })
+        }
+        if rid == 11u32 {
+            let body = try { req.json<WebPersonaSaveReq>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let data_dir = dhampir_data_dir()
+            let ok1 = save_active_persona(data_dir, body.active_preset)
+            let ok2 = save_soul_md(data_dir, body.soul_md)
+            return http.Response.json(200u16, WebPersonaSaveResp {
+                ok: ok1 && ok2,
+                active_preset: load_active_persona(data_dir),
+                soul_md: load_soul_md(data_dir),
+            })
         }
         http.Response.status_json(404u16)
     }
