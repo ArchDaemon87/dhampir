@@ -37,9 +37,12 @@ pub fn evaluate_fit(hw: HardwareProfile, m: ModelSpec) -> Recommendation {
     // Reserve ~25% OS/desktop headroom on unified-memory machines.
     let vram = if hw.unified_memory { (hw.ram_mb * 3u64) / 4u64 } else { hw.vram_mb }
     let total_ram = hw.ram_mb
+    // Account for ~5% real-world Linux kernel/firmware reservation (e.g. 12272 MB on a 12 GB GPU).
+    let eff_vram = vram + (vram / 20u64)
+    let eff_ram = total_ram + (total_ram / 20u64)
 
     // Full GPU offload with comfortable headroom
-    if vram > 0u64 && vram >= m.min_vram_mb + 2048u64 {
+    if vram > 0u64 && eff_vram >= m.min_vram_mb + 2048u64 {
         let v_str = format_mem_gb(vram)
         let req_str = format_mem_gb(m.min_vram_mb)
         let mode = if hw.unified_memory { "Unified Memory" } else { "Full GPU" }
@@ -52,7 +55,7 @@ pub fn evaluate_fit(hw: HardwareProfile, m: ModelSpec) -> Recommendation {
     }
 
     // Full GPU offload, snug but fine
-    if vram > 0u64 && vram >= m.min_vram_mb {
+    if vram > 0u64 && eff_vram >= m.min_vram_mb {
         let v_str = format_mem_gb(vram)
         let req_str = format_mem_gb(m.min_vram_mb)
         let mode = if hw.unified_memory { "Unified Memory" } else { "Full GPU" }
@@ -65,18 +68,23 @@ pub fn evaluate_fit(hw: HardwareProfile, m: ModelSpec) -> Recommendation {
     }
 
     // Split GPU + CPU RAM (only applies to discrete GPUs)
-    if !hw.unified_memory && vram > 0u64 && total_ram >= m.min_ram_mb {
+    if !hw.unified_memory && vram > 0u64 && eff_ram >= m.min_ram_mb {
         let r_str = format_mem_gb(total_ram)
+        let tier = if eff_ram >= m.min_ram_mb + 4096u64 && vram + total_ram >= m.min_ram_mb + 6144u64 {
+            FitTier.GoodFit
+        } else {
+            FitTier.TightFit
+        }
         return Recommendation {
             model: clone_model(m),
-            fit: FitTier.TightFit,
+            fit: tier,
             run_mode: "GPU + CPU split",
-            reason: "Bigger than your GPU memory alone, so it will spill into your $r_str system RAM. Usable, just slower.",
+            reason: "Bigger than your GPU memory alone, so it will spill into your $r_str system RAM. Usable, just slower than full GPU.",
         }
     }
 
     // Tight fit on unified memory
-    if hw.unified_memory && total_ram >= m.min_ram_mb {
+    if hw.unified_memory && eff_ram >= m.min_ram_mb {
         let r_str = format_mem_gb(total_ram)
         return Recommendation {
             model: clone_model(m),
@@ -87,19 +95,19 @@ pub fn evaluate_fit(hw: HardwareProfile, m: ModelSpec) -> Recommendation {
     }
 
     // CPU-only with comfortable RAM
-    if vram == 0u64 && total_ram >= m.min_ram_mb + 4096u64 {
+    if vram == 0u64 && eff_ram >= m.min_ram_mb + 4096u64 {
         let r_str = format_mem_gb(total_ram)
         let req_str = format_mem_gb(m.min_ram_mb)
         return Recommendation {
             model: clone_model(m),
             fit: FitTier.GoodFit,
             run_mode: "CPU / System RAM",
-            reason: "No GPU needed here—your $r_str RAM easily covers ~$req_str. Expect steady, readable typing speed.",
+            reason: "No GPU needed here — your $r_str RAM easily covers ~$req_str. Expect steady, readable typing speed.",
         }
     }
 
     // CPU-only, snug RAM
-    if vram == 0u64 && total_ram >= m.min_ram_mb {
+    if vram == 0u64 && eff_ram >= m.min_ram_mb {
         let r_str = format_mem_gb(total_ram)
         return Recommendation {
             model: clone_model(m),
@@ -110,13 +118,19 @@ pub fn evaluate_fit(hw: HardwareProfile, m: ModelSpec) -> Recommendation {
     }
 
     // Too large for current memory
-    let req_str = format_mem_gb(m.min_ram_mb)
-    let have_str = format_mem_gb(total_ram)
+    let req_vram = format_mem_gb(m.min_vram_mb)
+    let req_ram = format_mem_gb(m.min_ram_mb)
+    let have_ram = format_mem_gb(total_ram)
+    let have_desc = if vram > 0u64 {
+        "$have_ram RAM and ${format_mem_gb(vram)} VRAM"
+    } else {
+        "$have_ram RAM"
+    }
     Recommendation {
         model: clone_model(m),
         fit: FitTier.TooLarge,
         run_mode: "Not recommended",
-        reason: "Needs ~$req_str RAM (or matching GPU memory), and this machine has $have_str. Pick a smaller model for smooth use.",
+        reason: "Needs ~$req_vram GPU VRAM or ~$req_ram system RAM, and this machine has $have_desc. Pick a smaller model for smooth use.",
     }
 }
 
@@ -134,9 +148,15 @@ pub fn recommend_models(hw: HardwareProfile, models: std.Vec<ModelSpec>) -> std.
         let j = i
         while j > 0u64 {
             let pr = fit_rank(recs[j - 1u64].fit)
+            let better_size = if cur.fit == FitTier.TooLarge {
+                // Within TooLarge, show closest-to-fitting models first.
+                cur.model.min_vram_mb < recs[j - 1u64].model.min_vram_mb
+            } else {
+                cur.model.min_vram_mb > recs[j - 1u64].model.min_vram_mb
+            }
             let before = if cur_rank < pr {
                 true
-            } else if cur_rank == pr && cur.model.min_vram_mb > recs[j - 1u64].model.min_vram_mb {
+            } else if cur_rank == pr && better_size {
                 true
             } else if cur_rank == pr && cur.model.min_vram_mb == recs[j - 1u64].model.min_vram_mb && cur.model.id < recs[j - 1u64].model.id {
                 true
@@ -156,7 +176,7 @@ pub fn recommend_models(hw: HardwareProfile, models: std.Vec<ModelSpec>) -> std.
     recs
 }
 
-fn clone_rec(r: Recommendation) -> Recommendation {
+pub fn clone_rec(r: Recommendation) -> Recommendation {
     Recommendation {
         model: clone_model(r.model),
         fit: r.fit,

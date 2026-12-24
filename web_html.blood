@@ -12,7 +12,6 @@ pub fn web_index_html() -> str {
   :root {
     --bg: #0e0c14;
     --surface: rgba(18, 15, 26, 0.84);
-    --surface-solid: #181422;
     --surface-hi: rgba(34, 27, 46, 0.90);
     --border: rgba(148, 118, 146, 0.28);
     --accent: #db5472;
@@ -58,7 +57,7 @@ pub fn web_index_html() -> str {
   }
   a { color: var(--good); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  button, input, textarea { font: inherit; color: inherit; }
+  button, input, textarea, select { font: inherit; color: inherit; }
 
   .app { position: relative; z-index: 2; display: flex; flex-direction: column; height: 100vh; max-width: 1400px; margin: 0 auto; padding: 14px 18px; gap: 12px; }
 
@@ -70,7 +69,7 @@ pub fn web_index_html() -> str {
     border-radius: var(--radius); padding: 10px 16px; flex-wrap: wrap;
   }
   .brand { display: flex; align-items: center; gap: 12px; }
-  .brand img { width: 42px; height: 42px; border-radius: 50%; filter: drop-shadow(0 0 8px rgba(219,84,114,.35)); }
+  .brand img { width: 42px; height: 42px; border-radius: 8px; filter: drop-shadow(0 0 8px rgba(219,84,114,.35)); }
   .brand h1 { margin: 0; font-size: 22px; font-family: var(--serif); color: var(--accent); letter-spacing: 1px; text-shadow: 0 0 14px rgba(219,84,114,.28); }
   .brand p { margin: 0; font-size: 12px; color: var(--muted); letter-spacing: .2px; }
   .hw-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
@@ -142,11 +141,11 @@ pub fn web_index_html() -> str {
   .card-sum { font-size: 13px; color: var(--text); line-height: 1.48; }
 
   .badge { font-size: 10.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; letter-spacing: .5px; white-space: nowrap; }
-  .badge.GREAT\ FIT { background: rgba(94,230,150,.15); color: var(--great); border: 1px solid rgba(94,230,150,.28); }
-  .badge.GOOD\ FIT { background: rgba(124,196,250,.15); color: var(--good); border: 1px solid rgba(124,196,250,.28); }
-  .badge.TIGHT\ FIT { background: rgba(245,201,107,.15); color: var(--tight); border: 1px solid rgba(245,201,107,.28); }
-  .badge.TOO\ LARGE { background: rgba(154,150,171,.15); color: var(--large); border: 1px solid rgba(154,150,171,.28); }
-  .badge.CHECK\ SIZE { background: rgba(217,184,140,.14); color: var(--gold); border: 1px solid rgba(217,184,140,.30); }
+  .badge.fit-great { background: rgba(94,230,150,.15); color: var(--great); border: 1px solid rgba(94,230,150,.32); }
+  .badge.fit-good { background: rgba(124,196,250,.15); color: var(--good); border: 1px solid rgba(124,196,250,.32); }
+  .badge.fit-tight { background: rgba(245,201,107,.15); color: var(--tight); border: 1px solid rgba(245,201,107,.32); }
+  .badge.fit-large { background: rgba(154,150,171,.15); color: var(--large); border: 1px solid rgba(154,150,171,.32); }
+  .badge.fit-check { background: rgba(217,184,140,.14); color: var(--gold); border: 1px solid rgba(217,184,140,.32); }
 
   .detail {
     width: 410px; max-width: 45vw;
@@ -196,6 +195,12 @@ pub fn web_index_html() -> str {
     border-radius: var(--radius); padding: 10px;
   }
   .chat-composer textarea { flex: 1; background: transparent; border: none; outline: none; resize: none; height: 46px; font-size: 14px; line-height: 1.4; }
+  @media (max-width: 1620px) {
+    .chat-composer, .hist-card { margin-right: 120px; }
+  }
+  .card:focus-visible, .persona-row:focus-visible, .daphne-avatar:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
 
   /* History & HF Views */
   .list-view { flex-direction: column; overflow-y: auto; gap: 10px; }
@@ -260,7 +265,11 @@ pub fn web_index_html() -> str {
   }
   .persona-select:focus { border-color: var(--accent); box-shadow: 0 0 10px rgba(219,84,114,.3); }
   .persona-select option { background: #181422; color: #f0eff6; }
-  @media (max-width: 900px) { .persona-layout { grid-template-columns: 1fr; } }
+  @media (max-width: 900px) {
+    .persona-layout { grid-template-columns: 1fr; }
+    #view-personality { overflow-y: auto; }
+    .chat-composer, .hist-card { margin-right: 0; }
+  }
 
   /* Desktop-Pet Daphne (real transparent chibi sprites!) */
   .daphne-pet { position: fixed; right: 20px; bottom: 10px; display: flex; flex-direction: column; align-items: flex-end; z-index: 50; pointer-events: none; }
@@ -306,7 +315,7 @@ pub fn web_index_html() -> str {
 <div class="app">
   <header>
     <div class="brand">
-      <img src="/assets/dhampir-web-icon-512.png" alt="Daphne" style="border-radius:8px;" />
+      <img src="/assets/dhampir-web-icon-512.png" alt="Daphne" />
       <div>
         <h1>Dhampir</h1>
         <p>Plain-English local AI model finder, installer &amp; chat</p>
@@ -399,7 +408,7 @@ pub fn web_index_html() -> str {
     </section>
 
     <!-- Personality & SOUL.md View -->
-    <section class="view list-view" id="view-personality" style="overflow:hidden;">
+    <section class="view list-view" id="view-personality">
       <div class="card" style="cursor:default;">
         <div class="card-title" style="font-size:20px;">Conversation style</div>
         <div class="card-meta" style="margin:2px 0 0;">Choose a personality preset for every chat, and refine it further with your own <code>SOUL.md</code>. Both the Web UI and TUI use this automatically.</div>
@@ -479,7 +488,7 @@ pub fn web_index_html() -> str {
 <!-- Desktop-Pet Daphne -->
 <div class="daphne-pet">
   <div class="daphne-bubble" id="daphne-bubble">Hi! Pick a model and I'll help you install and chat with it.</div>
-  <div class="daphne-avatar mode-idle" id="daphne-avatar" title="Click Daphne!">
+  <div class="daphne-avatar mode-idle" id="daphne-avatar" role="button" tabindex="0" title="Click Daphne!">
     <img class="spr-idle" src="/assets/daphne-chibi-idle.png" alt="Daphne idle" />
     <img class="spr-thinking" src="/assets/daphne-chibi-thinking.png" alt="Daphne thinking" />
     <img class="spr-sipping" src="/assets/daphne-chibi-bloodbag.png" alt="Daphne sipping blood bag" />
@@ -494,11 +503,20 @@ const state = {
   selectedId: null,
   chatModelId: null,
   chatSessionId: '',
-  chatPersona: 'default',
+  chatPersona: '',
   chatMessages: [],
+  chatGen: 0,
+  hfSearchSeq: 0,
+  hfLoadedOnce: false,
+  checkSeq: 0,
   busyChat: false,
   busyInstall: false,
+  busySearch: false,
+  busyCheck: false,
+  busyRescan: false,
+  installingModelId: null,
   daphneMode: 'idle',
+  daphneBubbleTimer: null,
   tips: [
     'All your chats stay private and auto-save right on your computer!',
     'Not sure where to start? Try Qwen 3 8B or Qwen 2.5 Coder 7B.',
@@ -524,48 +542,77 @@ function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
+function fitClass(fit) {
+  const f = String(fit || '').toUpperCase();
+  if (f.includes('GREAT')) return 'fit-great';
+  if (f.includes('GOOD')) return 'fit-good';
+  if (f.includes('TIGHT')) return 'fit-tight';
+  if (f.includes('LARGE') || f.includes('SHARD')) return 'fit-large';
+  return 'fit-check';
+}
+
+function effectiveDaphneMode() {
+  if (state.busyInstall) return 'sipping';
+  if (state.busyChat || state.busySearch || state.busyCheck || state.busyRescan) return 'thinking';
+  return 'idle';
+}
+
 function setDaphne(mode, text) {
-  state.daphneMode = mode;
+  // Never downgrade an active sipping/thinking state to idle while another operation is still busy
+  const eff = mode === 'idle' ? effectiveDaphneMode() : mode;
+  state.daphneMode = eff;
   const av = $('#daphne-avatar');
   const bub = $('#daphne-bubble');
   av.classList.remove('mode-idle', 'mode-thinking', 'mode-sipping', 'thinking', 'sipping', 'act-hop', 'act-wiggle', 'act-tilt', 'act-bounce');
-  av.classList.add('mode-' + (mode === 'thinking' || mode === 'sipping' ? mode : 'idle'));
-  if (mode === 'thinking') av.classList.add('thinking');
-  if (mode === 'sipping') av.classList.add('sipping');
+  av.classList.add('mode-' + (eff === 'thinking' || eff === 'sipping' ? eff : 'idle'));
+  if (eff === 'thinking') av.classList.add('thinking');
+  if (eff === 'sipping') av.classList.add('sipping');
+  if (state.daphneBubbleTimer) { clearTimeout(state.daphneBubbleTimer); state.daphneBubbleTimer = null; }
   if (text) {
     bub.textContent = text;
     bub.classList.add('show');
-    if (mode === 'idle') setTimeout(() => { if (state.daphneMode === 'idle') bub.classList.remove('show'); }, 4500);
-  } else if (mode === 'idle') {
+    if (eff === 'idle') {
+      state.daphneBubbleTimer = setTimeout(() => {
+        if (state.daphneMode === 'idle') bub.classList.remove('show');
+      }, 4500);
+    }
+  } else if (eff === 'idle') {
     bub.classList.remove('show');
   }
 }
 
-function doRandomIdlePetAction() {
+function triggerDaphneIdleAction(showQuip) {
   if (state.daphneMode !== 'idle') return;
   const av = $('#daphne-avatar');
   const act = state.idleActions[Math.floor(Math.random() * state.idleActions.length)];
   av.classList.remove('act-hop', 'act-wiggle', 'act-tilt', 'act-bounce');
   void av.offsetWidth; // restart animation
   av.classList.add(act);
-  if (Math.random() < 0.35) {
+  if (showQuip && Math.random() < 0.35) {
     const q = state.idleQuips[Math.floor(Math.random() * state.idleQuips.length)];
     const bub = $('#daphne-bubble');
+    if (state.daphneBubbleTimer) clearTimeout(state.daphneBubbleTimer);
     bub.textContent = q;
     bub.classList.add('show');
-    setTimeout(() => { if (state.daphneMode === 'idle') bub.classList.remove('show'); }, 3200);
+    state.daphneBubbleTimer = setTimeout(() => {
+      if (state.daphneMode === 'idle') bub.classList.remove('show');
+    }, 3200);
   }
   setTimeout(() => av.classList.remove(act), 1150);
 }
 
-setInterval(doRandomIdlePetAction, 7500);
+setInterval(() => triggerDaphneIdleAction(true), 7500);
 
-$('#daphne-avatar').addEventListener('click', () => {
+function clickDaphne() {
   if (state.daphneMode === 'idle') {
-    doRandomIdlePetAction();
     setDaphne('idle', state.tips[state.tipIdx % state.tips.length]);
     state.tipIdx++;
+    triggerDaphneIdleAction(false);
   }
+}
+$('#daphne-avatar').addEventListener('click', clickDaphne);
+$('#daphne-avatar').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clickDaphne(); }
 });
 
 function switchTab(name) {
@@ -574,6 +621,7 @@ function switchTab(name) {
   $(`#view-${name}`).classList.add('active');
   if (name === 'history') renderHistory();
   if (name === 'chat') renderChat();
+  if (name === 'hf' && !state.hfLoadedOnce) { state.hfLoadedOnce = true; searchHF(); }
   if (name === 'personality') loadPersona();
   if (name === 'wiki') renderWikiDecoder();
 }
@@ -608,7 +656,9 @@ async function loadState() {
 function renderHeader() {
   const hw = state.data.hardware;
   const bs = state.data.backends;
-  const gpu = hw.vram_mb > 0 ? `${hw.gpu_name} (${(hw.vram_mb/1024).toFixed(1)} GB VRAM)` : 'CPU only';
+  const gpu = hw.unified_memory
+    ? `${hw.gpu_name} (${(hw.ram_mb * 0.75 / 1024).toFixed(1)} GB Unified)`
+    : (hw.vram_mb > 0 ? `${hw.gpu_name} (${(hw.vram_mb/1024).toFixed(1)} GB VRAM)` : 'CPU only');
   const ol = bs.ollama_installed ? '<span class="pill ok">Ollama ready</span>' : '<span class="pill">Ollama not found</span>';
   const lm = bs.lmstudio_installed ? '<span class="pill ok">LM Studio ready</span>' : '<span class="pill">LM Studio not found</span>';
   $('#hw-bar').innerHTML = `
@@ -620,11 +670,12 @@ function renderHeader() {
 }
 
 function getFilteredModels() {
+  const words = state.search ? state.search.split(/\s+/).filter(Boolean) : [];
   return (state.data?.models || []).filter(m => {
     if (state.activeCat && m.category.toLowerCase() !== state.activeCat) return false;
-    if (!state.search) return true;
+    if (!words.length) return true;
     const hay = `${m.id} ${m.name} ${m.ollama_tag} ${m.category} ${m.creator} ${m.origin_country} ${m.summary} ${m.best_for}`.toLowerCase();
-    return hay.includes(state.search);
+    return words.every(w => hay.includes(w));
   });
 }
 
@@ -638,10 +689,10 @@ function renderModels() {
     return;
   }
   const cardHtml = (m) => `
-    <div class="card ${m.id === state.selectedId ? 'selected' : ''}" data-id="${esc(m.id)}">
+    <div class="card ${m.id === state.selectedId ? 'selected' : ''}" data-id="${esc(m.id)}" role="button" tabindex="0">
       <div class="card-top">
         <span class="card-title">${esc(m.name)}</span>
-        <span class="badge ${esc(m.fit)}">${esc(m.fit)}</span>
+        <span class="badge ${fitClass(m.fit)}">${esc(m.fit)}</span>
       </div>
       <div class="card-meta">${esc(m.category)} · ${esc(m.origin_country)} · ${esc(m.size)} · ${m.context_k}K context · ${esc(m.run_mode)}</div>
       <div class="card-sum">${esc(m.summary)}</div>
@@ -653,11 +704,17 @@ function renderModels() {
     <div class="seg-title ready">Ready to Install (${ready.length})</div>
     ${ready.map(cardHtml).join('')}
   `;
-  $$('#model-list .card').forEach(c => c.addEventListener('click', () => {
+  const selectCard = (c) => {
     state.selectedId = c.dataset.id;
-    renderModels();
+    $$('#model-list .card').forEach(x => x.classList.toggle('selected', x.dataset.id === state.selectedId));
     renderDetail();
-  }));
+  };
+  $$('#model-list .card').forEach(c => {
+    c.addEventListener('click', () => selectCard(c));
+    c.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectCard(c); }
+    });
+  });
   renderDetail();
 }
 
@@ -665,9 +722,10 @@ function renderDetail() {
   const m = (state.data?.models || []).find(x => x.id === state.selectedId);
   const d = $('#model-detail');
   if (!m) { d.innerHTML = `<p class="sec-text" style="color:var(--muted)">Select a model to see details.</p>`; return; }
+  const isInstallingThis = state.busyInstall && state.installingModelId === m.id;
   d.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-      <span class="badge ${esc(m.fit)}">${esc(m.fit)}</span>
+      <span class="badge ${fitClass(m.fit)}">${esc(m.fit)}</span>
       <span style="font-size:12px;color:var(--muted);">${esc(m.params_label)} · ${esc(m.size)} · ${m.context_k}K</span>
     </div>
     <h2>${esc(m.name)}</h2>
@@ -685,8 +743,8 @@ function renderDetail() {
       <div class="code-box" style="margin-bottom:6px;">lms get ${esc(m.lmstudio_id)}</div>
       <div class="code-box">ollama run hf.co/${esc(m.huggingface_id)}</div>
     </div>
-    <div class="prog-wrap" id="install-prog">
-      <div class="prog-row"><span id="prog-status">Preparing...</span><strong id="prog-pct">0%</strong></div>
+    <div class="prog-wrap ${isInstallingThis ? 'show' : ''}" id="install-prog">
+      <div class="prog-row"><span id="prog-status">${isInstallingThis ? `Downloading ${esc(m.name)}...` : 'Preparing...'}</span><strong id="prog-pct">${isInstallingThis ? '...' : '0%'}</strong></div>
       <div class="prog-bar"><div class="prog-fill" id="prog-fill"></div></div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
@@ -698,11 +756,14 @@ function renderDetail() {
   `;
   const openBtn = $('#btn-open-chat');
   if (openBtn) openBtn.addEventListener('click', () => {
+    state.chatGen++;
+    state.busyChat = false;
     state.chatModelId = m.id;
     state.chatSessionId = '';
     state.chatPersona = personaState.active_preset || 'default';
     state.chatMessages = [];
     syncChatPersonaSelect();
+    $('#chat-status').textContent = '';
     switchTab('chat');
   });
   const instBtn = $('#btn-install');
@@ -712,19 +773,24 @@ function renderDetail() {
 async function installModel(m) {
   if (state.busyInstall) return;
   state.busyInstall = true;
+  state.installingModelId = m.id;
+  const instBtn = $('#btn-install');
+  if (instBtn) instBtn.disabled = true;
   const wrap = $('#install-prog');
-  wrap.classList.add('show');
-  $('#prog-status').textContent = `Downloading ${m.name}...`;
-  $('#prog-pct').textContent = '10%';
-  $('#prog-fill').style.width = '10%';
+  if (wrap) wrap.classList.add('show');
+  if ($('#prog-status')) $('#prog-status').textContent = `Downloading ${m.name}...`;
+  if ($('#prog-pct')) $('#prog-pct').textContent = '10%';
+  if ($('#prog-fill')) $('#prog-fill').style.width = '10%';
   setDaphne('sipping', `*sip* Downloading ${m.name}...`);
 
   let fakePct = 10;
   const timer = setInterval(() => {
     if (fakePct < 92) {
       fakePct += Math.max(1, Math.round((95 - fakePct) * 0.08));
-      const pEl = $('#prog-pct'), fEl = $('#prog-fill');
-      if (pEl && fEl) { pEl.textContent = fakePct + '%'; fEl.style.width = fakePct + '%'; }
+      if (state.selectedId === m.id) {
+        const pEl = $('#prog-pct'), fEl = $('#prog-fill');
+        if (pEl && fEl) { pEl.textContent = fakePct + '%'; fEl.style.width = fakePct + '%'; }
+      }
     }
   }, 500);
 
@@ -737,41 +803,66 @@ async function installModel(m) {
     const out = await res.json();
     clearInterval(timer);
     if (out.ok) {
-      $('#prog-pct').textContent = '100%';
-      $('#prog-fill').style.width = '100%';
-      $('#prog-status').textContent = 'Ready to use!';
+      if (state.selectedId === m.id) {
+        if ($('#prog-pct')) $('#prog-pct').textContent = '100%';
+        if ($('#prog-fill')) $('#prog-fill').style.width = '100%';
+        if ($('#prog-status')) $('#prog-status').textContent = 'Ready to use!';
+      }
+      state.busyInstall = false;
+      state.installingModelId = null;
       setDaphne('idle', `${m.name} is ready! Let's chat!`);
       await loadState();
+      state.chatGen++;
+      state.busyChat = false;
       state.chatModelId = m.id;
       state.chatSessionId = '';
       state.chatPersona = personaState.active_preset || 'default';
-      state.chatMessages = [{ role: 'assistant', content: `${m.name} is installed and ready! Ask me anything below.` }];
+      state.chatMessages = [];
       syncChatPersonaSelect();
+      $('#chat-status').textContent = `${m.name} is installed and ready!`;
       switchTab('chat');
+      return;
     } else {
-      $('#prog-status').textContent = out.error || 'Install failed.';
+      const friendly = humanizeInstallError(out.error);
+      if (state.selectedId === m.id) {
+        if ($('#prog-pct')) $('#prog-pct').textContent = '0%';
+        if ($('#prog-fill')) $('#prog-fill').style.width = '0%';
+        if ($('#prog-status')) $('#prog-status').textContent = friendly;
+      }
+      state.busyInstall = false;
+      state.installingModelId = null;
       setDaphne('idle', 'Install did not finish — check Ollama/LM Studio.');
     }
   } catch (e) {
     clearInterval(timer);
+    if (state.selectedId === m.id && $('#prog-status')) {
+      $('#prog-status').textContent = 'Could not reach Dhampir server.';
+    }
+    state.busyInstall = false;
+    state.installingModelId = null;
     setDaphne('idle', 'Could not reach Dhampir server.');
   } finally {
     state.busyInstall = false;
+    state.installingModelId = null;
+    const b = $('#btn-install');
+    if (b) b.disabled = false;
   }
 }
 
 function renderChat() {
   const m = (state.data?.models || []).find(x => x.id === state.chatModelId);
-  $('#chat-model-name').textContent = m ? m.name : 'Pick a model';
+  $('#chat-model-name').textContent = m ? m.name : (state.chatModelId || 'Pick a model');
   $('#chat-model-origin').textContent = m ? `${m.creator} (${m.origin_country})` : '';
+  const sendBtn = $('#btn-send');
+  if (sendBtn) sendBtn.disabled = state.busyChat;
   const box = $('#chat-messages');
   if (!state.chatMessages.length) {
-    box.innerHTML = `<div style="color:var(--muted);font-size:14px;">Ready to chat with <strong style="color:var(--accent)">${esc(m ? m.name : 'your local model')}</strong>! Everything runs privately on your computer and auto-saves to Saved Chats.</div>`;
+    box.innerHTML = `<div style="color:var(--muted);font-size:14px;">Ready to chat with <strong style="color:var(--accent)">${esc(m ? m.name : (state.chatModelId || 'your local model'))}</strong>! Everything runs privately on your computer and auto-saves to Saved Chats.</div>`;
     return;
   }
   box.innerHTML = state.chatMessages.map(msg => `
     <div class="msg ${msg.role === 'user' ? 'user' : 'assistant'}">
-      <div class="msg-who">${msg.role === 'user' ? 'You' : esc(m ? m.name : 'Model')}</div>
+      <div class="msg-who">${msg.role === 'user' ? 'You' : esc(m ? m.name : (state.chatModelId || 'Model'))}</div>
       <div>${esc(msg.content)}</div>
     </div>
   `).join('') + (state.busyChat ? `<div class="msg assistant"><div class="msg-who">${esc(m ? m.name : 'Model')}</div><div style="color:var(--muted);font-style:italic;">Pondering...</div></div>` : '');
@@ -782,6 +873,7 @@ async function sendChat() {
   if (state.busyChat || !state.chatModelId) return;
   const text = $('#chat-input').value.trim();
   if (!text) return;
+  const gen = state.chatGen;
   $('#chat-input').value = '';
   state.chatMessages.push({ role: 'user', content: text });
   state.busyChat = true;
@@ -801,17 +893,32 @@ async function sendChat() {
       })
     });
     const out = await res.json();
+    if (out.sessions && state.data) state.data.sessions = out.sessions;
+    if (gen !== state.chatGen) return;
+    if (!res.ok) {
+      state.chatMessages.pop();
+      $('#chat-status').textContent = out.message || out.error || 'Ollama returned an error.';
+      state.busyChat = false;
+      setDaphne('idle', 'Ollama could not reply — make sure this model is installed.');
+      return;
+    }
     state.chatSessionId = out.session_id || state.chatSessionId;
     state.chatMessages.push({ role: 'assistant', content: out.reply || 'No reply received.' });
-    $('#chat-status').textContent = out.saved_ok ? 'Saved.' : '';
-    if (out.sessions) state.data.sessions = out.sessions;
+    $('#chat-status').textContent = out.saved_ok ? 'Saved.' : 'Could not save chat.';
+    state.busyChat = false;
     setDaphne('idle', '');
   } catch (e) {
-    state.chatMessages.push({ role: 'assistant', content: 'Could not reach Dhampir server.' });
+    if (gen !== state.chatGen) return;
+    state.chatMessages.pop();
+    $('#chat-status').textContent = 'Could not reach Dhampir server.';
+    state.busyChat = false;
     setDaphne('idle', 'Oops, lost connection to the server.');
   } finally {
-    state.busyChat = false;
-    renderChat();
+    if (gen === state.chatGen) {
+      state.busyChat = false;
+      setDaphne('idle', '');
+      renderChat();
+    }
   }
 }
 
@@ -820,11 +927,14 @@ $('#chat-input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
 });
 $('#btn-new-chat').addEventListener('click', () => {
+  state.chatGen++;
+  state.busyChat = false;
   state.chatSessionId = '';
   state.chatPersona = personaState.active_preset || 'default';
   state.chatMessages = [];
   syncChatPersonaSelect();
   $('#chat-status').textContent = 'New chat started — pick a style anytime!';
+  setDaphne('idle', '');
   renderChat();
 });
 $('#btn-chat-history').addEventListener('click', () => switchTab('history'));
@@ -854,34 +964,51 @@ function renderHistory() {
   $$('[data-resume]').forEach(b => b.addEventListener('click', () => {
     const s = sessions.find(x => x.id === b.dataset.resume);
     if (!s) return;
+    state.chatGen++;
+    state.busyChat = false;
     state.chatSessionId = s.id;
     state.chatModelId = s.model_id;
     state.chatPersona = s.persona || personaState.active_preset || 'default';
     state.chatMessages = s.messages.map(m => ({ role: m.role, content: m.content }));
     syncChatPersonaSelect();
+    $('#chat-status').textContent = '';
+    setDaphne('idle', '');
     switchTab('chat');
   }));
   $$('[data-del]').forEach(b => b.addEventListener('click', async () => {
-    const res = await fetch('/api/sessions/delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: b.dataset.del })
-    });
-    const out = await res.json();
-    if (out.sessions) state.data.sessions = out.sessions;
-    renderHistory();
+    const id = b.dataset.del;
+    b.disabled = true;
+    try {
+      const res = await fetch('/api/sessions/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id })
+      });
+      const out = await res.json();
+      if (res.ok && out.sessions) {
+        state.data.sessions = out.sessions;
+        if (state.chatSessionId === id) {
+          state.chatSessionId = '';
+        }
+      }
+      renderHistory();
+    } catch (e) {
+      b.disabled = false;
+    }
   }));
 }
 
 function decodeModelName(raw) {
-  const parts = String(raw || '').split('/').pop().split(/[-_.\s:]+/).filter(Boolean);
+  const tail = String(raw || '').split('/').pop();
+  // Preserve '.' inside decimal numbers like 1.5B, 0.5B, V4.1, Qwen2.5
+  const parts = tail.split(/[-_\s:]+|(?<!\d)\.(?!\d)/).filter(Boolean);
   const out = [];
   for (let i = 0; i < parts.length; i++) {
     const tok = parts[i];
     const lo = tok.toLowerCase();
     if (lo === 'gemma') out.push({ tok, kind: 'Family', desc: "Google's open-weight model family (United States)." });
     else if (lo === 'llama') out.push({ tok, kind: 'Family', desc: "Meta's open-weight model family (United States)." });
-    else if (lo === 'qwen' || /^qwen\d/.test(lo)) out.push({ tok, kind: 'Family', desc: "Alibaba Cloud's Qwen family (China), great for coding & general tasks." });
+    else if (lo.startsWith('qwen')) out.push({ tok, kind: 'Family', desc: "Alibaba Cloud's Qwen family (China), great for coding & general tasks." });
     else if (lo === 'mistral' || lo === 'ministral') out.push({ tok, kind: 'Family', desc: "Mistral AI's model family (France)." });
     else if (lo === 'mn') out.push({ tok, kind: 'Family', desc: "Short for Mistral Nemo — a popular 12B base model from France." });
     else if (lo === 'deepseek') out.push({ tok, kind: 'Family', desc: "DeepSeek's model family (China), known for reasoning and speed." });
@@ -896,9 +1023,9 @@ function decodeModelName(raw) {
     else if (lo === 'distill') out.push({ tok, kind: 'Compression', desc: 'A smaller model trained to imitate a much larger, smarter teacher model.' });
     else if (lo === 'flash' || lo === 'mini' || lo === 'nano' || lo === 'next') out.push({ tok, kind: 'Variant', desc: 'Faster, lighter, or preview variant built for quick responses.' });
     else if (lo === 'lora') out.push({ tok, kind: 'Adapter', desc: 'A lightweight fine-tune layer merged onto a base model.' });
-    else if (/^(i?q\d|f16|bf16|ud|gsq|rco|k|m|s|xs)$/i.test(tok)) out.push({ tok, kind: 'Compression', desc: 'Quantization/compression setting balancing download size, memory, and quality.' });
-    else if (/^v?\d+(\.\d+)?$/.test(tok) && tok.length <= 4) out.push({ tok, kind: 'Version', desc: `Generation or version number (${tok}) of this model family.` });
+    else if (/^(i?q\d|f16|bf16|mxfp4|ud|gsq|rco|k|m|s|xs|xxs|l)$/i.test(tok)) out.push({ tok, kind: 'Compression', desc: 'Quantization/compression setting balancing download size, memory, and quality.' });
     else if (/^\d{4}$/.test(tok)) out.push({ tok, kind: 'Date Stamp', desc: `Release date code (${tok}) — usually Year/Month or Month/Day.` });
+    else if (/^v?\d+(\.\d+)?$/i.test(tok) && tok.length <= 5) out.push({ tok, kind: 'Version', desc: `Generation or version number (${tok}) of this model family.` });
     else out.push({ tok, kind: 'Name / Tag', desc: 'Specific tune, merge, or edition name chosen by the creator.' });
   }
   return out;
@@ -918,13 +1045,15 @@ function summarizeFromName(repoId) {
 }
 
 function estimateFitForBytes(bytes) {
-  const hw = state.data?.hardware || { ram_mb: 16384, vram_mb: 0 };
+  const hw = state.data?.hardware || { ram_mb: 16384, vram_mb: 0, unified_memory: false };
   const gb = bytes / (1024 * 1024 * 1024);
   const needMb = (bytes / (1024 * 1024)) * 1.18 + 600;
   const vram = hw.unified_memory ? hw.ram_mb * 0.75 : hw.vram_mb;
-  if (vram > 0 && vram >= needMb + 1500) return { fit: 'GREAT FIT', gb, mode: 'Full GPU', reason: `Fits comfortably inside your ${(vram/1024).toFixed(1)} GB GPU memory (~${gb.toFixed(1)} GB file) with headroom for fast replies.` };
-  if (vram > 0 && vram >= needMb) return { fit: 'GOOD FIT', gb, mode: 'Full GPU', reason: `Fits inside your ${(vram/1024).toFixed(1)} GB GPU memory (~${gb.toFixed(1)} GB file). Close heavy apps for best speed.` };
-  if (vram > 0 && hw.ram_mb >= needMb) return { fit: 'TIGHT FIT', gb, mode: 'GPU + CPU split', reason: `Bigger than your ${(vram/1024).toFixed(1)} GB VRAM alone, so it will spill into your ${(hw.ram_mb/1024).toFixed(1)} GB RAM. Usable, just slower.` };
+  const modeGpu = hw.unified_memory ? 'Unified Memory' : 'Full GPU';
+  if (vram > 0 && vram >= needMb + 1500) return { fit: 'GREAT FIT', gb, mode: modeGpu, reason: `Fits comfortably inside your ${(vram/1024).toFixed(1)} GB usable memory (~${gb.toFixed(1)} GB file) with headroom for fast replies.` };
+  if (vram > 0 && vram >= needMb) return { fit: 'GOOD FIT', gb, mode: modeGpu, reason: `Fits inside your ${(vram/1024).toFixed(1)} GB usable memory (~${gb.toFixed(1)} GB file). Close heavy apps for best speed.` };
+  if (!hw.unified_memory && vram > 0 && hw.ram_mb >= needMb) return { fit: 'TIGHT FIT', gb, mode: 'GPU + CPU split', reason: `Bigger than your ${(vram/1024).toFixed(1)} GB VRAM alone, so it will spill into your ${(hw.ram_mb/1024).toFixed(1)} GB RAM. Usable, just slower.` };
+  if (hw.unified_memory && hw.ram_mb >= needMb) return { fit: 'TIGHT FIT', gb, mode: 'Unified Memory (tight)', reason: `Leaves limited OS headroom in your ${(hw.ram_mb/1024).toFixed(1)} GB unified memory. Close heavy apps for smoother use.` };
   if (vram === 0 && hw.ram_mb >= needMb + 4096) return { fit: 'GOOD FIT', gb, mode: 'CPU / System RAM', reason: `Fits comfortably in your ${(hw.ram_mb/1024).toFixed(1)} GB RAM (~${gb.toFixed(1)} GB file).` };
   if (hw.ram_mb >= needMb) return { fit: 'TIGHT FIT', gb, mode: 'CPU / System RAM', reason: `Fits in your ${(hw.ram_mb/1024).toFixed(1)} GB RAM, though multitasking may feel sluggish.` };
   return { fit: 'TOO LARGE', gb, mode: 'Not recommended', reason: `Needs more memory than this machine has (${(hw.ram_mb/1024).toFixed(1)} GB RAM, ${(vram/1024).toFixed(1)} GB VRAM). Try a smaller quant or model.` };
@@ -964,10 +1093,11 @@ if ($('#wiki-input')) {
 }
 
 function extractRepoFromInput(raw) {
-  const s = String(raw || '').trim();
-  const m = s.match(/huggingface\.co\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
-  if (m) return m[1];
-  const m2 = s.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/);
+  let s = String(raw || '').trim();
+  const hostMatch = s.match(/(?:huggingface\.co|hf\.co)\/(?:models\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
+  if (hostMatch) return hostMatch[1];
+  s = s.split(/[?#:]/)[0].replace(/\/+$/, '');
+  const m2 = s.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\/.*)?$/);
   return m2 ? m2[1] : '';
 }
 
@@ -978,33 +1108,54 @@ async function runCompatibilityCheck(rawInput) {
     out.innerHTML = `<div class="card"><div class="card-title">Please paste a Hugging Face link</div><div class="card-meta">Example: <code>https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF</code> or <code>owner/repo</code></div></div>`;
     return;
   }
+  const seq = ++state.checkSeq;
+  state.busyCheck = true;
+  if ($('#btn-check-run')) $('#btn-check-run').disabled = true;
   $('#check-url').value = `https://huggingface.co/${repo}`;
   out.innerHTML = `<div class="card"><div class="card-title">Checking ${esc(repo)}...</div><div class="card-meta">Reading file sizes from Hugging Face and comparing with your hardware...</div></div>`;
   setDaphne('thinking', 'Checking if this fits your PC...');
   try {
     const res = await fetch(`/api/hf/info?repo=${encodeURIComponent(repo)}`);
     const info = await res.json();
+    if (seq !== state.checkSeq) return;
     if (!res.ok) {
       out.innerHTML = `<div class="card"><div class="card-title">Couldn't inspect ${esc(repo)}</div><div class="card-meta">${esc(info.message || 'Check that the link is public and spelled correctly.')}</div></div>`;
       return;
     }
+    const fileSize = (f) => f.size || f.lfs?.size || 0;
     const ggufs = (info.siblings || [])
-      .filter(f => f.rfilename && f.rfilename.toLowerCase().endsWith('.gguf') && (f.size || 0) > 100000000)
-      .sort((a, b) => (a.size || 0) - (b.size || 0));
-    const isHelperFile = (fname) => /mmproj/i.test(fname) || /^dspark-/i.test(fname) || /[-_]draft[-_.]/i.test(fname);
+      .filter(f => f.rfilename && f.rfilename.toLowerCase().endsWith('.gguf') && fileSize(f) > 50000000)
+      .sort((a, b) => fileSize(a) - fileSize(b));
+    const baseName = (fname) => fname.split('/').pop();
+    const isVisionFn = (fname) => /mmproj/i.test(baseName(fname));
+    const isDraftFn = (fname) => /^dspark-/i.test(baseName(fname)) || /[-_]draft[-_.]/i.test(baseName(fname));
     const isShard = (fname) => /-\d{5}-of-\d{5}\.gguf$/i.test(fname);
-    const modelFiles = ggufs.filter(f => !isHelperFile(f.rfilename) && !isShard(f.rfilename));
-    const shardFiles = ggufs.filter(f => isShard(f.rfilename));
+    const modelFiles = ggufs.filter(f => !isVisionFn(f.rfilename) && !isDraftFn(f.rfilename) && !isShard(f.rfilename));
+    const shardFiles = ggufs.filter(f => !isVisionFn(f.rfilename) && !isDraftFn(f.rfilename) && isShard(f.rfilename));
     const preferred = modelFiles.find(f => /q4_k_m|iq4_xs|q4_k_s/i.test(f.rfilename)) || modelFiles[0];
-    let bestFit = preferred ? estimateFitForBytes(preferred.size) : null;
+    let bestFit = preferred ? estimateFitForBytes(fileSize(preferred)) : null;
     if (!bestFit && shardFiles.length) {
-      const totalShardBytes = shardFiles.reduce((s, f) => s + (f.size || 0), 0);
-      // Group smallest split set (often ~100GB+)
-      const m = shardFiles[0].rfilename.match(/-(\d{5})-of-(\d{5})\.gguf$/i);
-      const count = m ? parseInt(m[2], 10) : shardFiles.length;
-      const avg = totalShardBytes / shardFiles.length;
-      bestFit = estimateFitForBytes(avg * count);
-      bestFit.reason = `This model is split into ${count} large shard files (~${bestFit.gb.toFixed(0)} GB total combined). ${bestFit.reason}`;
+      // Group shards by filename prefix before -NNNNN-of-MMMMM.gguf so quants aren't mixed
+      const groups = new Map();
+      for (const f of shardFiles) {
+        const m = f.rfilename.match(/^(.*)-(\d{5})-of-(\d{5})\.gguf$/i);
+        if (!m) continue;
+        const key = m[1].toLowerCase();
+        const tot = parseInt(m[3], 10);
+        const g = groups.get(key) || { sum: 0, cnt: 0, tot };
+        g.sum += fileSize(f);
+        g.cnt += 1;
+        groups.set(key, g);
+      }
+      let bestComb = 0, bestTot = 0;
+      for (const g of groups.values()) {
+        const comb = g.cnt >= g.tot ? g.sum : (g.sum / g.cnt) * g.tot;
+        if (comb > 0 && (!bestComb || comb < bestComb)) { bestComb = comb; bestTot = g.tot; }
+      }
+      if (bestComb > 0) {
+        bestFit = estimateFitForBytes(bestComb);
+        bestFit.reason = `This model is split into ${bestTot} large shard files (~${bestFit.gb.toFixed(0)} GB total combined). ${bestFit.reason}`;
+      }
     }
     if (!bestFit) bestFit = estimateFitFromName(repo);
     const chips = decodeModelName(repo);
@@ -1013,14 +1164,18 @@ async function runCompatibilityCheck(rawInput) {
       : 'CHECK FILE SIZE';
 
     const extractQuant = (fname) => {
-      const m = fname.match(/(IQ\d_[A-Z0-9_]+|Q\d_[A-Z0-9_]+|Q\d|BF16|F16|MXFP4|UD-IQ\d_[A-Z0-9_]+)/i);
+      const bn = baseName(fname).replace(/\.gguf$/i, '');
+      const m = bn.match(/(?:^|[-.])(UD-I?Q\d_[A-Z0-9_]+|IQ\d_[A-Z0-9_]+|Q\d_[A-Z0-9_]+|TQ[12]_0|BF16|F16|F32|MXFP4|Q\d)(?:$|[-.])/i);
       return m ? m[1] : '';
     };
+
+    const shownFiles = ggufs.slice(0, 14);
+    const hiddenCount = ggufs.length - shownFiles.length;
 
     out.innerHTML = `
       <div class="verdict-box">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="badge ${esc(bestFit ? bestFit.fit : 'TIGHT FIT')}" style="font-size:12.5px;padding:5px 12px;">${esc(verdictLabel)}</span>
+          <span class="badge ${fitClass(bestFit ? bestFit.fit : 'CHECK SIZE')}" style="font-size:12.5px;padding:5px 12px;">${esc(verdictLabel)}</span>
           <a href="https://huggingface.co/${esc(repo)}" target="_blank" rel="noreferrer">Open on Hugging Face →</a>
         </div>
         <h2 style="margin:0;font-family:var(--serif);">${esc(repo)}</h2>
@@ -1041,24 +1196,25 @@ async function runCompatibilityCheck(rawInput) {
         <div>
           <div class="sec-label">GGUF Files Found (${ggufs.length})</div>
           <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
-            ${ggufs.slice(0, 14).map(f => {
-              const isVision = /mmproj/i.test(f.rfilename);
-              const isDraft = /^dspark-/i.test(f.rfilename) || /[-_]draft[-_.]/i.test(f.rfilename);
+            ${shownFiles.map(f => {
+              const isVision = isVisionFn(f.rfilename);
+              const isDraft = isDraftFn(f.rfilename);
               const shardMatch = f.rfilename.match(/-(\d{5})-of-(\d{5})\.gguf$/i);
-              const ff = estimateFitForBytes(f.size);
+              const ff = estimateFitForBytes(fileSize(f));
               const q = extractQuant(f.rfilename);
               const badgeHtml = isVision
-                ? `<span class="badge CHECK SIZE">VISION ADD-ON</span>`
+                ? `<span class="badge fit-check">VISION ADD-ON</span>`
                 : isDraft
-                ? `<span class="badge CHECK SIZE">DRAFT ADD-ON</span>`
+                ? `<span class="badge fit-check">DRAFT ADD-ON</span>`
                 : shardMatch
-                ? `<span class="badge TOO LARGE">SHARD ${parseInt(shardMatch[1],10)}/${parseInt(shardMatch[2],10)}</span>`
-                : `<span class="badge ${esc(ff.fit)}">${esc(ff.fit)}</span>`;
+                ? `<span class="badge fit-large">SHARD ${parseInt(shardMatch[1],10)}/${parseInt(shardMatch[2],10)}</span>`
+                : `<span class="badge ${fitClass(ff.fit)}">${esc(ff.fit)}</span>`;
               const btnHtml = (isVision || isDraft || shardMatch)
                 ? ''
-                : `<button class="btn primary" style="padding:4px 10px;font-size:11.5px;" data-hf-repo="${esc(repo)}" data-hf-quant="${esc(q)}" data-hf-file="${esc(f.rfilename)}">Install</button>`;
+                : `<button class="btn primary" style="padding:4px 10px;font-size:11.5px;" data-hf-repo="${esc(repo)}" data-hf-quant="${esc(q)}" data-hf-file="${esc(f.rfilename)}" ${state.busyInstall ? 'disabled' : ''}>Install</button>`;
               return `<div class="file-row"><span class="fname">${esc(f.rfilename)}</span><span style="display:flex;align-items:center;gap:8px;white-space:nowrap;"><span style="color:var(--muted)">${ff.gb.toFixed(1)} GB</span>${badgeHtml}${btnHtml}</span></div>`;
             }).join('')}
+            ${hiddenCount > 0 ? `<div style="font-size:12px;color:var(--muted);padding:4px 2px;">...and ${hiddenCount} more larger files on Hugging Face.</div>` : ''}
           </div>
         </div>` : ''}
         <div>
@@ -1070,22 +1226,33 @@ async function runCompatibilityCheck(rawInput) {
     `;
     $$('[data-hf-repo]').forEach(btn => btn.addEventListener('click', () => installHfModel(btn.dataset.hfRepo, btn.dataset.hfQuant, btn.dataset.hfFile)));
   } catch (e) {
+    if (seq !== state.checkSeq) return;
     out.innerHTML = `<div class="card"><div class="card-title">Error checking link</div><div class="card-meta">Could not reach the Dhampir server.</div></div>`;
   } finally {
-    setDaphne('idle', '');
+    if (seq === state.checkSeq) {
+      state.busyCheck = false;
+      if ($('#btn-check-run')) $('#btn-check-run').disabled = false;
+      setDaphne('idle', '');
+    }
   }
 }
 
 function humanizeInstallError(raw) {
   const s = String(raw || '').toLowerCase();
-  if (s.includes('not available in the repository') || s.includes('use another tag')) {
+  if (s.includes('not available in the repository') || s.includes('use another tag') || s.includes('manifest unknown')) {
     return "Download cancelled: this specific file isn't available as a standalone model for Ollama. Try a standard version like Q4_K_M, or pick a different model.";
+  }
+  if (s.includes('401') || s.includes('403') || s.includes('gated') || s.includes('unauthorized')) {
+    return "Download cancelled: this Hugging Face model is gated or requires login access.";
   }
   if (s.includes('file does not exist') || s.includes('not found') || s.includes('404')) {
     return "Download cancelled: Ollama couldn't find this model on Hugging Face. Double-check the link or try another version.";
   }
   if (s.includes('no space left')) {
     return "Download cancelled: your computer ran out of free disk space.";
+  }
+  if (s.includes('timed out') || s.includes('timeout')) {
+    return "Download cancelled: the connection timed out. Check your internet connection and try again.";
   }
   if (s.includes('connection refused') || s.includes('could not reach ollama')) {
     return "Download cancelled: Ollama isn't responding right now. Click Rescan Hardware or restart Dhampir.";
@@ -1096,6 +1263,7 @@ function humanizeInstallError(raw) {
 async function installHfModel(repo, quant, fname) {
   if (state.busyInstall) return;
   state.busyInstall = true;
+  $$('[data-hf-repo]').forEach(b => b.disabled = true);
   const wrap = $('#hf-install-prog');
   if (wrap) wrap.classList.add('show');
   const label = quant ? `${repo}:${quant}` : repo;
@@ -1126,6 +1294,7 @@ async function installHfModel(repo, quant, fname) {
       if (pEl) pEl.textContent = '100%';
       if (fEl) fEl.style.width = '100%';
       if (sEl) sEl.textContent = `Installed ${label}! Ready in Ollama.`;
+      state.busyInstall = false;
       setDaphne('idle', `Installed ${label}!`);
       await loadState();
     } else {
@@ -1133,14 +1302,17 @@ async function installHfModel(repo, quant, fname) {
       if (fEl) fEl.style.width = '0%';
       const friendly = humanizeInstallError(out.error);
       if (sEl) sEl.textContent = friendly;
+      state.busyInstall = false;
       setDaphne('idle', 'Download cancelled — try a standard Q4_K_M file or another model.');
     }
   } catch (e) {
     clearInterval(timer);
     if (sEl) sEl.textContent = 'Could not reach Dhampir server.';
+    state.busyInstall = false;
     setDaphne('idle', 'Lost connection to Dhampir server.');
   } finally {
     state.busyInstall = false;
+    $$('[data-hf-repo]').forEach(b => b.disabled = false);
   }
 }
 
@@ -1149,20 +1321,29 @@ $('#check-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') runC
 
 async function searchHF() {
   const q = $('#hf-search').value.trim();
+  const seq = ++state.hfSearchSeq;
+  state.busySearch = true;
+  if ($('#btn-hf-search')) $('#btn-hf-search').disabled = true;
   $('#hf-status').textContent = 'Searching Hugging Face Hub...';
   setDaphne('thinking', 'Searching Hugging Face Hub...');
   try {
     const res = await fetch(`/api/hf/search?q=${encodeURIComponent(q)}`);
     const out = await res.json();
+    if (seq !== state.hfSearchSeq) return;
+    if (!res.ok) {
+      $('#hf-status').textContent = out.message || 'Could not reach Hugging Face Hub.';
+      $('#hf-results').innerHTML = '';
+      return;
+    }
     const items = Array.isArray(out) ? out : [];
     $('#hf-status').textContent = items.length ? `Showing ${items.length} popular GGUF models from Hugging Face Hub with plain-English breakdowns.` : 'No models found. Try another search.';
     $('#hf-results').innerHTML = items.map(m => {
       const est = estimateFitFromName(m.id);
       const badge = est
-        ? `<span class="badge ${esc(est.fit)}">${esc(est.fit)}</span>`
-        : `<span class="badge CHECK SIZE">CHECK SIZE</span>`;
+        ? `<span class="badge ${fitClass(est.fit)}">${esc(est.fit)}</span>`
+        : `<span class="badge fit-check">CHECK SIZE</span>`;
       const estLine = est
-        ? `<div style="font-size:11.5px;color:var(--muted);">Est. ${est.mode} (~${est.gb.toFixed(1)} GB)</div>`
+        ? `<div style="font-size:11.5px;color:var(--muted);">Est. ${esc(est.mode)} (~${est.gb.toFixed(1)} GB)</div>`
         : `<div style="font-size:11.5px;color:var(--gold);">Size not in name — click below to check exact files.</div>`;
       return `
       <div class="card" style="display:flex;flex-direction:column;gap:6px;">
@@ -1183,22 +1364,40 @@ async function searchHF() {
       runCompatibilityCheck(b.dataset.inspect);
     }));
   } catch (e) {
+    if (seq !== state.hfSearchSeq) return;
     $('#hf-status').textContent = 'Could not reach Hugging Face Hub.';
   } finally {
-    setDaphne('idle', '');
+    if (seq === state.hfSearchSeq) {
+      state.busySearch = false;
+      if ($('#btn-hf-search')) $('#btn-hf-search').disabled = false;
+      setDaphne('idle', '');
+    }
   }
 }
 $('#btn-hf-search').addEventListener('click', searchHF);
 $('#hf-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') searchHF(); });
 
 $('#btn-rescan').addEventListener('click', async () => {
+  if (state.busyRescan) return;
+  state.busyRescan = true;
+  $('#btn-rescan').disabled = true;
   setDaphne('thinking', 'Rescanning your hardware...');
-  await loadState();
-  setDaphne('idle', 'Hardware & installed models refreshed!');
+  try {
+    await loadState();
+    state.busyRescan = false;
+    setDaphne('idle', 'Hardware & installed models refreshed!');
+  } catch (e) {
+    state.busyRescan = false;
+    setDaphne('idle', 'Could not reach Dhampir server.');
+  } finally {
+    state.busyRescan = false;
+    $('#btn-rescan').disabled = false;
+  }
 });
 
 // --- Personality Presets & SOUL.md ---
 let personaState = { active_preset: 'default', soul_md: '', presets: [] };
+let personaLoaded = false;
 
 const SOUL_TEMPLATE = `# Companion Chat
 
@@ -1213,19 +1412,16 @@ function syncChatPersonaSelect() {
   if (presets.length && sel.options.length !== presets.length) {
     sel.innerHTML = presets.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   }
-  const target = state.chatPersona || personaState.active_preset || 'default';
-  sel.value = target;
-}
-
-function updateChatStylePill() {
-  syncChatPersonaSelect();
+  const desired = state.chatPersona || personaState.active_preset || 'default';
+  const valid = presets.some(p => p.id === desired) ? desired : (presets[0]?.id || 'default');
+  sel.value = valid;
 }
 
 function renderPersonaList() {
   const el = $('#persona-list');
   if (!el) return;
   el.innerHTML = (personaState.presets || []).map(p => `
-    <div class="persona-row ${p.id === personaState.active_preset ? 'active' : ''}" data-preset="${esc(p.id)}">
+    <div class="persona-row ${p.id === personaState.active_preset ? 'active' : ''}" data-preset="${esc(p.id)}" role="button" tabindex="0">
       <div>
         <div class="persona-name">${esc(p.name)}</div>
         <div class="persona-blurb">${esc(p.blurb)}</div>
@@ -1233,26 +1429,38 @@ function renderPersonaList() {
       <div class="persona-radio">✓</div>
     </div>
   `).join('');
-  $$('[data-preset]').forEach(row => row.addEventListener('click', () => {
+  const pickRow = (row) => {
+    if (!personaLoaded) return;
     personaState.active_preset = row.dataset.preset;
     renderPersonaList();
-    updateChatStylePill();
+    syncChatPersonaSelect();
     savePersona();
-  }));
+  };
+  $$('[data-preset]').forEach(row => {
+    row.addEventListener('click', () => pickRow(row));
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickRow(row); }
+    });
+  });
 }
 
 async function loadPersona() {
   try {
     const res = await fetch('/api/persona');
+    if (!res.ok) return;
     personaState = await res.json();
+    personaLoaded = true;
     const ed = $('#soul-editor');
     if (ed) ed.value = personaState.soul_md || '';
+    if ($('#btn-save-persona')) $('#btn-save-persona').disabled = false;
     renderPersonaList();
-    updateChatStylePill();
+    syncChatPersonaSelect();
+    if (state.data) renderHistory();
   } catch (e) {}
 }
 
 async function savePersona() {
+  if (!personaLoaded) return;
   const ed = $('#soul-editor');
   const payload = {
     active_preset: personaState.active_preset || 'default',
@@ -1265,12 +1473,14 @@ async function savePersona() {
       body: JSON.stringify(payload)
     });
     const out = await res.json();
-    personaState.active_preset = out.active_preset || payload.active_preset;
-    personaState.soul_md = out.soul_md ?? payload.soul_md;
-    updateChatStylePill();
+    if (res.ok) {
+      personaState.active_preset = out.active_preset || payload.active_preset;
+      personaState.soul_md = out.soul_md ?? payload.soul_md;
+      syncChatPersonaSelect();
+    }
     const st = $('#persona-status');
     if (st) {
-      st.textContent = out.ok ? 'Saved!' : 'Could not save.';
+      st.textContent = (res.ok && out.ok) ? 'Saved!' : 'Could not save.';
       setTimeout(() => { if (st.textContent === 'Saved!') st.textContent = ''; }, 2500);
     }
   } catch (e) {
@@ -1279,7 +1489,10 @@ async function savePersona() {
   }
 }
 
-if ($('#btn-save-persona')) $('#btn-save-persona').addEventListener('click', savePersona);
+if ($('#btn-save-persona')) {
+  $('#btn-save-persona').disabled = true;
+  $('#btn-save-persona').addEventListener('click', savePersona);
+}
 if ($('#btn-soul-template')) $('#btn-soul-template').addEventListener('click', () => {
   const ed = $('#soul-editor');
   if (ed) ed.value = SOUL_TEMPLATE;
@@ -1289,13 +1502,15 @@ if ($('#chat-persona-select')) {
     state.chatPersona = e.target.value;
     const pName = (personaState.presets || []).find(p => p.id === state.chatPersona)?.name || 'Default';
     const st = $('#chat-status');
-    if (st) st.textContent = `This chat: ${pName}`;
-    setDaphne('idle', `Switched this chat to ${pName}!`);
+    if (st) st.textContent = `This chat: ${pName} (applies on next message)`;
+    if (state.daphneMode === 'idle') setDaphne('idle', `Switched this chat to ${pName}!`);
   });
 }
 
-loadState();
-loadPersona();
+(async function init() {
+  await loadPersona();
+  await loadState();
+})();
 </script>
 </body>
 </html>

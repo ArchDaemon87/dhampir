@@ -19,16 +19,6 @@ pub fn category_name(c: Category) -> str {
     }
 }
 
-pub fn category_slug(c: Category) -> str {
-    match c {
-        Category.Coding => "coding",
-        Category.Research => "research",
-        Category.Companion => "companion",
-        Category.Math => "math",
-        Category.General => "general",
-    }
-}
-
 pub fn category_blurb(c: Category) -> str {
     match c {
         Category.Coding => "Writing code, debugging, explaining errors, and refactoring.",
@@ -39,7 +29,7 @@ pub fn category_blurb(c: Category) -> str {
     }
 }
 
-fn to_ascii_lower(s: str) -> str {
+pub fn to_ascii_lower(s: str) -> str {
     let buf = std.bytes.Bytes.with_capacity(s.len())
     let i: u64 = 0u64
     let n = s.len()
@@ -123,7 +113,7 @@ pub fn format_gb_x10(gb_x10: u64) -> str {
 }
 
 pub fn format_mem_gb(mb: u64) -> str {
-    let tenths = (mb * 10u64) / 1024u64
+    let tenths = (mb * 10u64 + 512u64) / 1024u64
     let whole = tenths / 10u64
     let frac = tenths % 10u64
     if frac == 0u64 {
@@ -478,13 +468,13 @@ pub fn all_models() -> std.Vec<ModelSpec> {
         origin_country: "United States / Community",
         category: Category.Companion,
         params_label: "12B",
-        download_gb_x10: 60u64,
+        download_gb_x10: 71u64,
         context_k: 64u64,
         min_vram_mb: 8192u64,
         min_ram_mb: 14336u64,
         summary: "Decensored community variant of Google's Gemma 4 12B with far fewer unnecessary refusals.",
         best_for: "Open-ended creative writing, roleplay, and unfiltered everyday conversation.",
-        tradeoff: "Community abliterated model—review outputs carefully for accuracy and safety.",
+        tradeoff: "Community abliterated model — review outputs carefully for accuracy and safety.",
         ollama_tag: "hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M",
         lmstudio_id: "igorls/gemma-4-12B-it-heretic-GGUF",
         huggingface_id: "igorls/gemma-4-12B-it-heretic-GGUF",
@@ -515,7 +505,10 @@ pub fn find_model(id: str) -> std.Option<ModelSpec> {
     let models = all_models()
     let target = to_ascii_lower(id.trim())
     for m in models {
-        if to_ascii_lower(m.id) == target || to_ascii_lower(m.ollama_tag) == target {
+        if to_ascii_lower(m.id) == target
+            || to_ascii_lower(m.ollama_tag) == target
+            || to_ascii_lower(m.lmstudio_id) == target
+            || to_ascii_lower(m.huggingface_id) == target {
             return .Some(clone_model(m))
         }
     }
@@ -564,6 +557,20 @@ fn contains_ignore_ascii_case(haystack: str, needle: str) -> bool {
     false
 }
 
+fn model_matches_word(m: ModelSpec, cat: str, word: str) -> bool {
+    contains_ignore_ascii_case(m.id, word)
+        || contains_ignore_ascii_case(m.name, word)
+        || contains_ignore_ascii_case(m.ollama_tag, word)
+        || contains_ignore_ascii_case(m.lmstudio_id, word)
+        || contains_ignore_ascii_case(m.huggingface_id, word)
+        || contains_ignore_ascii_case(m.params_label, word)
+        || contains_ignore_ascii_case(m.creator, word)
+        || contains_ignore_ascii_case(m.origin_country, word)
+        || contains_ignore_ascii_case(cat, word)
+        || contains_ignore_ascii_case(m.summary, word)
+        || contains_ignore_ascii_case(m.best_for, word)
+}
+
 pub fn search_models(models: std.Vec<ModelSpec>, query: str) -> std.Vec<ModelSpec> {
     let q = query.trim()
     let out = std.Vec.new<ModelSpec>()
@@ -573,17 +580,25 @@ pub fn search_models(models: std.Vec<ModelSpec>, query: str) -> std.Vec<ModelSpe
         }
         return out
     }
+    // Match either the full phrase OR all whitespace-separated keywords across model fields.
+    let raw_words = q.split(" ")
+    let words = std.Vec.new<str>()
+    for rw in raw_words {
+        let w = rw.trim()
+        if !w.is_empty() {
+            words.push(w)
+        }
+    }
     for m in models {
         let cat = category_name(m.category)
-        if contains_ignore_ascii_case(m.id, q)
-            || contains_ignore_ascii_case(m.name, q)
-            || contains_ignore_ascii_case(m.ollama_tag, q)
-            || contains_ignore_ascii_case(m.params_label, q)
-            || contains_ignore_ascii_case(m.creator, q)
-            || contains_ignore_ascii_case(m.origin_country, q)
-            || contains_ignore_ascii_case(cat, q)
-            || contains_ignore_ascii_case(m.summary, q)
-            || contains_ignore_ascii_case(m.best_for, q) {
+        let all_match = true
+        for w in words {
+            if !model_matches_word(m, cat, w) {
+                all_match = false
+                break
+            }
+        }
+        if all_match {
             out.push(clone_model(m))
         }
     }

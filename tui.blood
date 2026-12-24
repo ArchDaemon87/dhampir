@@ -18,12 +18,15 @@ pub enum WorkerJob {
         model_id: str,
         tag: str,
         persona: str,
+        soul_md: str,
         history: std.Vec<ChatMessage>,
     },
     HfSearch {
+        gen: u64,
         query: str,
     },
     HfInspect {
+        gen: u64,
         repo: str,
         hw: HardwareProfile,
     },
@@ -48,18 +51,22 @@ pub enum TuiMsg {
     SendChat,
     ChatReply {
         chat_gen: u64,
+        ok: bool,
         text: str,
         session_id: str,
         saved_ok: bool,
         saved_session: std.Option<ChatSession>,
     },
     ToggleSearch,
+    ToggleHfTyping,
+    ToggleCheckTyping,
+    ToggleWikiTyping,
     HfSelectIndex { index: u64 },
     HfInspectSelected,
-    HfSearchDone { items: std.Vec<HfSearchItem>, ok: bool },
+    HfSearchDone { gen: u64, items: std.Vec<HfSearchItem>, ok: bool },
     CheckSelectFile { index: u64 },
     CheckInstallFile,
-    CheckInspectDone { report: std.Option<HfRepoReport>, repo: str },
+    CheckInspectDone { gen: u64, report: std.Option<HfRepoReport>, repo: str },
     PersonaSelect { index: u64 },
     PersonaApply,
     PersonaToggleSoulEdit,
@@ -67,7 +74,6 @@ pub enum TuiMsg {
     PersonaClearSoul,
     PersonaSaved { ok: bool },
     WikiLoadExample { text: str },
-    Quit,
 }
 
 pub struct TuiState {
@@ -78,6 +84,7 @@ pub struct TuiState {
     search: str,
     searching: bool,
     selected_idx: u64,
+    browse_detail_scroll_y: u32,
     status_msg: str,
     rescan_requested: bool,
     install_model_id: std.Option<str>,
@@ -102,25 +109,31 @@ pub struct TuiState {
     saved_sessions: std.Vec<ChatSession>,
     installed_tags: std.Vec<str>,
     history_idx: u64,
+    history_scroll_y: u32,
     delete_session_id: std.Option<str>,
     // HF Hub
     hf_query: str,
     hf_typing: bool,
     hf_loading: bool,
+    hf_search_gen: u64,
     hf_results: std.Vec<HfSearchItem>,
     hf_idx: u64,
+    hf_scroll_y: u32,
     // Will this run?
     check_input: str,
     check_typing: bool,
     check_loading: bool,
+    check_inspect_gen: u64,
     check_report: std.Option<HfRepoReport>,
     check_file_idx: u64,
+    check_scroll_y: u32,
     // Personality & SOUL.md
     default_persona: str,
     soul_md: str,
     soul_path: str,
     persona_idx: u64,
     editing_soul: bool,
+    soul_scroll_y: u32,
     // Wiki
     wiki_input: str,
     wiki_typing: bool,
@@ -166,30 +179,10 @@ fn clone_str_vec(list: std.Vec<str>) -> std.Vec<str> {
     out
 }
 
-fn clone_rec_for_tui(r: Recommendation) -> Recommendation {
-    Recommendation {
-        model: clone_model(r.model),
-        fit: r.fit,
-        run_mode: r.run_mode.clone(),
-        reason: r.reason.clone(),
-    }
-}
-
 fn clone_sessions(list: std.Vec<ChatSession>) -> std.Vec<ChatSession> {
     let out = std.Vec.new<ChatSession>()
     for s in list {
         out.push(clone_session(s))
-    }
-    out
-}
-
-fn clone_chat_history(h: std.Vec<ChatMessage>) -> std.Vec<ChatMessage> {
-    let out = std.Vec.new<ChatMessage>()
-    for msg in h {
-        out.push(ChatMessage {
-            role: msg.role.clone(),
-            content: msg.content.clone(),
-        })
     }
     out
 }
@@ -211,14 +204,14 @@ fn tui_ordered_recs(s: TuiState) -> (std.Vec<Recommendation>, u64) {
     let ready = std.Vec.new<Recommendation>()
     for r in all {
         if is_model_installed(r.model, s.installed_tags) {
-            installed.push(clone_rec_for_tui(r))
+            installed.push(clone_rec(r))
         } else {
-            ready.push(clone_rec_for_tui(r))
+            ready.push(clone_rec(r))
         }
     }
     let installed_count = installed.len()
     for r in ready {
-        installed.push(clone_rec_for_tui(r))
+        installed.push(clone_rec(r))
     }
     (installed, installed_count)
 }
@@ -241,10 +234,11 @@ fn persona_display_name(id: str) -> str {
 }
 
 fn persona_index_of(id: str) -> u64 {
+    let target = to_ascii_lower(id.trim())
     let presets = all_persona_presets()
     let i: u64 = 0u64
     for p in presets {
-        if p.id == id {
+        if p.id == target {
             return i
         }
         i = i + 1u64
@@ -252,12 +246,8 @@ fn persona_index_of(id: str) -> u64 {
     0u64
 }
 
-fn next_persona_id(cur: str) -> str {
-    let presets = all_persona_presets()
-    let n = presets.len()
-    if n == 0u64 { return "default" }
-    let idx = (persona_index_of(cur) + 1u64) % n
-    presets[idx].id.clone()
+fn tui_soul_template() -> str {
+    "# Companion Chat\n\n**Role:** Friendly local AI companion\n**Mission:** A cozy, private space for everyday chatting, roleplay, brainstorming, and help.\n**Tone:** Stay true to the selected conversation style, keep things natural, and remember everything stays locally on this computer."
 }
 
 fn has_blocking_mods(mods: u8) -> bool {
@@ -265,17 +255,27 @@ fn has_blocking_mods(mods: u8) -> bool {
 }
 
 fn is_printable_key(mods: u8, code: u32) -> bool {
-    !has_blocking_mods(mods) && code >= 32u32 && code <= 126u32
+    if has_blocking_mods(mods) {
+        return false
+    }
+    if code < 32u32 || code == 127u32 {
+        return false
+    }
+    // Exclude surrogate range, Kitty private-use function keys (0xE000..0xF8FF), and out-of-range scalars
+    if (code >= 0xD800u32 && code <= 0xF8FFu32) || code > 0x10FFFFu32 {
+        return false
+    }
+    true
 }
 
 fn is_enter_key(code: u32) -> bool {
     code == terminal.KEY_ENTER || code == 10u32 || code == 13u32
 }
 
-fn append_ascii_char(s: str, ch: u8) -> str {
+fn append_unicode_char(s: str, cp: u32) -> str {
     let b = std.bytes.Bytes.new()
     b.push_str(s)
-    b.push_byte(ch)
+    push_utf8_char(mut b, cp)
     try { b.to_str()? } catch { std.Malformed { .. } => s.clone() }
 }
 
@@ -288,15 +288,57 @@ fn drop_last_char(s: str) -> str {
     s[0u64..end].clone()
 }
 
-fn insert_at_cursor(s: str, cursor: u64, ch: u8) -> (str, u64) {
+fn insert_str_at_cursor(s: str, cursor: u64, piece: str) -> (str, u64) {
     let n = s.len()
     let pos = s.floor_char_boundary(if cursor > n { n } else { cursor })
     let out = std.bytes.Bytes.new()
     out.push_str(s[0u64..pos])
-    out.push_byte(ch)
+    out.push_str(piece)
     out.push_str(s[pos..n])
     let next = try { out.to_str()? } catch { std.Malformed { .. } => return (s.clone(), pos) }
-    (next, pos + 1u64)
+    (next, pos + piece.len())
+}
+
+fn insert_unicode_at_cursor(s: str, cursor: u64, cp: u32) -> (str, u64) {
+    let tmp = std.bytes.Bytes.new()
+    push_utf8_char(mut tmp, cp)
+    let piece = try { tmp.to_str()? } catch { std.Malformed { .. } => return (s.clone(), cursor) }
+    insert_str_at_cursor(s, cursor, piece)
+}
+
+fn insert_at_cursor(s: str, cursor: u64, ch: u8) -> (str, u64) {
+    insert_unicode_at_cursor(s, cursor, ch.to_u32())
+}
+
+fn sanitize_paste_text(raw: str, allow_newlines: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0u64
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b == 13u8 { // '\r'
+            if allow_newlines {
+                // Skip \r before \n, else convert standalone \r to \n
+                if !(i + 1u64 < n && raw.byte(i + 1u64) == 10u8) {
+                    out.push_byte(10u8)
+                }
+            } else {
+                out.push_byte(32u8)
+            }
+        } else if b == 10u8 { // '\n'
+            if allow_newlines {
+                out.push_byte(10u8)
+            } else {
+                out.push_byte(32u8)
+            }
+        } else if b == 9u8 { // '\t'
+            out.push_byte(32u8)
+        } else if b >= 32u8 {
+            out.push_byte(b)
+        }
+        i = i + 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 fn delete_before_cursor(s: str, cursor: u64) -> (str, u64) {
@@ -360,19 +402,23 @@ fn estimate_wrapped_lines(text: str, width: u64) -> u64 {
 
 fn chat_viewport_rows(term_rows: u16) -> u64 {
     let r = term_rows.to_u64()
-    if r > 14u64 { r - 12u64 } else { 6u64 }
+    if r > 20u64 { r - 18u64 } else { 5u64 }
 }
 
-fn estimate_chat_max_scroll(history: std.Vec<ChatMessage>, _waiting_reply: bool, term_cols: u16, term_rows: u16) -> u32 {
+fn estimate_chat_max_scroll(history: std.Vec<ChatMessage>, waiting_reply: bool, term_cols: u16, term_rows: u16) -> u32 {
     let c = term_cols.to_u64()
-    let wrap_w = if c > 10u64 { c - 8u64 } else { 40u64 }
+    let wrap_w = if c > 14u64 { c - 12u64 } else { 36u64 }
     let total: u64 = 0u64
     for msg in history {
-        total = total + 1u64 + estimate_wrapped_lines(msg.content, wrap_w) + 1u64
+        let lines = estimate_wrapped_lines(msg.content, wrap_w)
+        // Add small word-wrap slack (+1 line per 5 wrapped lines) so bottom is always reachable
+        let slack = lines / 5u64
+        total = total + 1u64 + lines + slack + 1u64
     }
-    let vh = chat_viewport_rows(term_rows)
+    let base_vh = chat_viewport_rows(term_rows)
+    let vh = if waiting_reply && base_vh > 4u64 { base_vh - 4u64 } else { base_vh }
     if total > vh {
-        (total - vh).to_u32()
+        (total - vh + 2u64).to_u32()
     } else {
         0u32
     }
@@ -394,6 +440,19 @@ fn clamp_scroll(val: u32, max_scroll: u32) -> u32 {
     if val > max_scroll { max_scroll } else { val }
 }
 
+fn draw_status_banner(s: TuiState, mut v: tui.View<TuiMsg>) {
+    if !s.status_msg.is_empty() {
+        v.row(tui.Box {
+            width: tui.Sizing.Fill,
+            height: tui.Sizing.Hug,
+            background: t_surface_hi(),
+            padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
+        }) { mut v =>
+            v.text(s.status_msg, tui.TextOptions { foreground: t_accent(), bold: true, wrap: true })
+        }
+    }
+}
+
 fn nav_tab(mut v: tui.View<TuiMsg>, key: str, label: str, active: bool, target: TuiScreen) {
     let bg = if active { t_accent() } else { t_surface() }
     let fg = if active { t_bg() } else { t_muted() }
@@ -408,18 +467,25 @@ fn nav_tab(mut v: tui.View<TuiMsg>, key: str, label: str, active: bool, target: 
 
 fn draw_top_bar(s: TuiState, mut v: tui.View<TuiMsg>) {
     let ram = format_mem_gb(s.hw.ram_mb)
-    let gpu_txt = if s.hw.vram_mb > 0u64 {
+    let gpu_txt = if s.hw.unified_memory {
+        let u = format_mem_gb((s.hw.ram_mb * 3u64) / 4u64)
+        "Unified ($u)"
+    } else if s.hw.vram_mb > 0u64 {
         let vram = format_mem_gb(s.hw.vram_mb)
-        "${s.hw.gpu_name} ($vram)"
+        if s.term_cols < 130u16 {
+            "GPU $vram"
+        } else {
+            "${s.hw.gpu_name} ($vram)"
+        }
     } else {
         "CPU only"
     }
     let backend_txt = if s.backends.ollama_installed && s.backends.lmstudio_installed {
-        "Ollama & LM Studio"
+        if s.term_cols < 130u16 { "Ol+LMS" } else { "Ollama & LM Studio" }
     } else if s.backends.ollama_installed {
-        "Ollama ready"
+        if s.term_cols < 130u16 { "Ollama" } else { "Ollama ready" }
     } else if s.backends.lmstudio_installed {
-        "LM Studio ready"
+        if s.term_cols < 130u16 { "LMS" } else { "LM Studio ready" }
     } else {
         "No backend"
     }
@@ -444,7 +510,9 @@ fn draw_top_bar(s: TuiState, mut v: tui.View<TuiMsg>) {
             nav_tab(mut v, "nav_p", "Personality", s.screen == TuiScreen.Personality, TuiScreen.Personality)
             nav_tab(mut v, "nav_q", "Wiki", s.screen == TuiScreen.Wiki, TuiScreen.Wiki)
         }
-        v.text("${s.hw.cpu_cores}c | $ram | $gpu_txt | $backend_txt", tui.TextOptions { foreground: t_muted() })
+        if s.term_cols >= 100u16 {
+            v.text("${s.hw.cpu_cores}c | $ram | $gpu_txt | $backend_txt", tui.TextOptions { foreground: t_muted() })
+        }
     }
 }
 
@@ -472,34 +540,8 @@ fn action_pill(mut v: tui.View<TuiMsg>, key: str, label: str, primary: bool, mov
     }
 }
 
-fn upsert_saved_session(mut list: std.Vec<ChatSession>, move sess: ChatSession) {
-    let i: u64 = 0u64
-    let n = list.len()
-    while i < n {
-        if list[i].id == sess.id {
-            try { let _ = std.Vec.replace(mut list, i, move sess)? } catch { std.NotFound { .. } => () }
-            let pos = i
-            while pos > 0u64 {
-                let cur = clone_session(list[pos])
-                let prev = clone_session(list[pos - 1u64])
-                if cur.updated_at >= prev.updated_at {
-                    try {
-                        let _ = std.Vec.replace(mut list, pos, move prev)?
-                        let _ = std.Vec.replace(mut list, pos - 1u64, move cur)?
-                    } catch {
-                        std.NotFound { .. } => (),
-                    }
-                    pos = pos - 1u64
-                } else {
-                    break
-                }
-            }
-            return ()
-        }
-        i = i + 1u64
-    }
-    list.push(move sess)
-    let pos = list.len() - 1u64
+fn bubble_session_up(mut list: std.Vec<ChatSession>, start_pos: u64) {
+    let pos = start_pos
     while pos > 0u64 {
         let cur = clone_session(list[pos])
         let prev = clone_session(list[pos - 1u64])
@@ -515,6 +557,21 @@ fn upsert_saved_session(mut list: std.Vec<ChatSession>, move sess: ChatSession) 
             break
         }
     }
+}
+
+fn upsert_saved_session(mut list: std.Vec<ChatSession>, move sess: ChatSession) {
+    let i: u64 = 0u64
+    let n = list.len()
+    while i < n {
+        if list[i].id == sess.id {
+            try { let _ = std.Vec.replace(mut list, i, move sess)? } catch { std.NotFound { .. } => () }
+            bubble_session_up(mut list, i)
+            return ()
+        }
+        i = i + 1u64
+    }
+    list.push(move sess)
+    bubble_session_up(mut list, list.len() - 1u64)
 }
 
 fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
@@ -565,9 +622,11 @@ fn resume_session_at(mut s: TuiState, index: u64) -> tui.Action {
 }
 
 fn trigger_hf_search(mut s: TuiState) -> tui.Action {
+    s.hf_search_gen = s.hf_search_gen + 1u64
     s.hf_loading = true
+    s.hf_scroll_y = 0u32
     s.status_msg = "Searching Hugging Face Hub..."
-    s.pending_jobs.push(WorkerJob.HfSearch { query: s.hf_query.clone() })
+    s.pending_jobs.push(WorkerJob.HfSearch { gen: s.hf_search_gen, query: s.hf_query.clone() })
     tui.Action.Redraw
 }
 
@@ -577,12 +636,14 @@ fn trigger_hf_inspect(mut s: TuiState, raw: str) -> tui.Action {
         s.status_msg = "Enter a Hugging Face URL or owner/repo."
         return tui.Action.Redraw
     }
+    s.check_inspect_gen = s.check_inspect_gen + 1u64
     s.check_input = repo.clone()
     s.check_loading = true
     s.check_file_idx = 0u64
+    s.check_scroll_y = 0u32
     s.screen = TuiScreen.CheckRun
     s.status_msg = "Inspecting $repo..."
-    s.pending_jobs.push(WorkerJob.HfInspect { repo, hw: clone_hw(s.hw) })
+    s.pending_jobs.push(WorkerJob.HfInspect { gen: s.check_inspect_gen, repo, hw: clone_hw(s.hw) })
     tui.Action.Redraw
 }
 
@@ -592,9 +653,10 @@ fn draw_browse_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
     let sel_i = tui_clamp_index(s.selected_idx, recs.len())
     s.selected_idx = sel_i
 
-    // Keep selected card scrolled into view (each card is 2 rows tall)
-    let vis_rows = if s.term_rows > 12u16 { (s.term_rows - 10u16).to_u32() } else { 10u32 }
-    let sel_row = (sel_i * 2u64 + 2u64).to_u32()
+    // Keep selected card scrolled into view (account for 2 or 3 header lines above first ready item)
+    let vis_rows = if s.term_rows > 14u16 { (s.term_rows - 11u16).to_u32() } else { 8u32 }
+    let extra_hdr: u64 = if installed_count == 0u64 { 3u64 } else if sel_i >= installed_count { 2u64 } else { 1u64 }
+    let sel_row = (sel_i * 2u64 + extra_hdr).to_u32()
     let list_scroll_y: u32 = if sel_row + 4u32 > vis_rows { sel_row + 4u32 - vis_rows } else { 0u32 }
 
     v.col(tui.Box {
@@ -703,15 +765,17 @@ fn draw_browse_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                 }
             }
 
-            // Right pane: plain-English detail card
-            v.col(tui.Box {
+            // Right pane: plain-English detail card (scrollable for short terminals)
+            v.scroll("browse_detail", tui.Scroll {
                 width: tui.Sizing.Fill,
                 height: tui.Sizing.Fill,
+                offset_y: s.browse_detail_scroll_y,
                 background: t_surface(),
                 border: tui.Border.Rounded,
                 border_color: t_accent(),
                 padding: tui.Insets { left: 2u8, right: 2u8, top: 1u8, bottom: 1u8 },
                 gap: 1u8,
+                scrollbar: true,
             }) { mut v =>
                 if recs.len() > 0u64 {
                     let sel = recs[sel_i]
@@ -783,17 +847,15 @@ fn draw_browse_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             }
         }
 
+        draw_status_banner(s, mut v)
+
         // Footer
         v.row(tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
-            justify: tui.Justify.SpaceBetween,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
             v.text("j/k: Move | 0-5: Cat | /: Search | Enter: Action | c: Chat | h: History | f: HF | w: Check | p: Style | ?: Wiki | q: Quit", tui.TextOptions { foreground: t_muted() })
-            if !s.status_msg.is_empty() {
-                v.text(s.status_msg, tui.TextOptions { foreground: t_accent(), bold: true })
-            }
         }
     }
 }
@@ -917,16 +979,14 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             action_pill(mut v, "btn_send", "Send", true, TuiMsg.SendChat)
         }
 
+        draw_status_banner(s, mut v)
+
         v.row(tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
-            justify: tui.Justify.SpaceBetween,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("Enter: Send | Ctrl+P: Cycle style | Arrows/Home/End: Cursor | PgUp/PgDn/Wheel: Scroll | Esc: Back", tui.TextOptions { foreground: t_muted() })
-            if !s.status_msg.is_empty() {
-                v.text(s.status_msg, tui.TextOptions { foreground: t_accent(), bold: true })
-            }
+            v.text("Enter: Send | Ctrl+P: Cycle style | Ctrl+U: Clear | Arrows/Home/End: Cursor | PgUp/PgDn/Wheel: Scroll | Esc: Back", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -948,6 +1008,7 @@ fn draw_history_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
         v.scroll("history_scroll", tui.Scroll {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Fill,
+            offset_y: s.history_scroll_y,
             background: t_surface(),
             border: tui.Border.Rounded,
             border_color: t_border(),
@@ -991,6 +1052,8 @@ fn draw_history_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             }
         }
 
+        draw_status_banner(s, mut v)
+
         v.row(tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
@@ -998,7 +1061,7 @@ fn draw_history_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             align: tui.Align.Center,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("j/k: Move | Enter: Resume | d: Delete | Esc: Models", tui.TextOptions { foreground: t_muted() })
+            v.text("j/k: Move | PgUp/PgDn/Wheel: Scroll | Enter: Resume | d: Delete | Esc: Models", tui.TextOptions { foreground: t_muted() })
             if count > 0u64 {
                 v.row(tui.Box { gap: 1u8 }) { mut v =>
                     action_pill(mut v, "btn_resume", "Resume (Enter)", true, TuiMsg.ResumeSession { index: sel_i })
@@ -1023,33 +1086,35 @@ fn draw_hf_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
     }) { mut v =>
         draw_top_bar(s, mut v)
 
-        // Search box
-        v.row(tui.Box {
+        // Search box (click to focus)
+        v.col_keyed("hf_search_box", tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
             background: t_surface(),
             border: tui.Border.Rounded,
             border_color: if s.hf_typing { t_accent() } else { t_border() },
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
-            justify: tui.Justify.SpaceBetween,
-            align: tui.Align.Center,
         }) { mut v =>
-            let txt = if s.hf_typing {
-                "HF Search: ${s.hf_query}_"
-            } else if s.hf_query.is_empty() {
-                "Press / to search Hugging Face GGUF models (or Enter for top downloads)"
-            } else {
-                "HF Search: ${s.hf_query}"
+            v.row(tui.Box { width: tui.Sizing.Fill, justify: tui.Justify.SpaceBetween, align: tui.Align.Center }) { mut v =>
+                let txt = if s.hf_typing {
+                    "HF Search: ${s.hf_query}_  (Ctrl+U clear, Enter search)"
+                } else if s.hf_query.is_empty() {
+                    "Press / (or click here) to search Hugging Face GGUF models"
+                } else {
+                    "HF Search: ${s.hf_query}"
+                }
+                v.text(txt, tui.TextOptions { foreground: if s.hf_typing { t_accent() } else { t_text() } })
+                if s.hf_loading {
+                    v.text("Searching...", tui.TextOptions { foreground: t_accent(), bold: true })
+                }
             }
-            v.text(txt, tui.TextOptions { foreground: if s.hf_typing { t_accent() } else { t_text() } })
-            if s.hf_loading {
-                v.text("Searching...", tui.TextOptions { foreground: t_accent(), bold: true })
-            }
+            v.on_click(TuiMsg.ToggleHfTyping)
         }
 
         v.scroll("hf_scroll", tui.Scroll {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Fill,
+            offset_y: s.hf_scroll_y,
             background: t_surface(),
             border: tui.Border.Rounded,
             border_color: t_border(),
@@ -1089,11 +1154,14 @@ fn draw_hf_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     }
                     v.text("  Downloads: ${item.downloads} | Likes: ${item.likes} | $est_line", tui.TextOptions { foreground: t_muted() })
                     v.text("  ${summarize_from_name(item.id)}", tui.TextOptions { foreground: t_text(), wrap: true, dim: !is_sel })
+                    v.text("  CLI: ollama run hf.co/${item.id}  |  lms get ${item.id}", tui.TextOptions { foreground: t_muted(), dim: !is_sel })
                     v.on_click(TuiMsg.HfSelectIndex { index: i })
                 }
                 i = i + 1u64
             }
         }
+
+        draw_status_banner(s, mut v)
 
         v.row(tui.Box {
             width: tui.Sizing.Fill,
@@ -1102,7 +1170,7 @@ fn draw_hf_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             align: tui.Align.Center,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("/: Search | s: Load Top | j/k: Move | Enter: Check Exact Files | Esc: Models", tui.TextOptions { foreground: t_muted() })
+            v.text("/: Search | s: Load Top | j/k/Wheel: Move | Enter: Check Exact Files | Esc: Models", tui.TextOptions { foreground: t_muted() })
             if count > 0u64 {
                 action_pill(mut v, "btn_hf_inspect", "Check Exact Files (Enter)", true, TuiMsg.HfInspectSelected)
             }
@@ -1120,33 +1188,35 @@ fn draw_check_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
     }) { mut v =>
         draw_top_bar(s, mut v)
 
-        // Link input bar
-        v.row(tui.Box {
+        // Link input bar (click to focus, supports paste)
+        v.col_keyed("check_input_box", tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
             background: t_surface(),
             border: tui.Border.Rounded,
             border_color: if s.check_typing { t_accent() } else { t_border() },
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
-            justify: tui.Justify.SpaceBetween,
-            align: tui.Align.Center,
         }) { mut v =>
-            let txt = if s.check_typing {
-                "HF Link/Repo: ${s.check_input}_"
-            } else if s.check_input.is_empty() {
-                "Press / and paste a Hugging Face link or owner/repo (e.g. lmstudio-community/gemma-3-4b-it-GGUF)"
-            } else {
-                "HF Link/Repo: ${s.check_input}"
+            v.row(tui.Box { width: tui.Sizing.Fill, justify: tui.Justify.SpaceBetween, align: tui.Align.Center }) { mut v =>
+                let txt = if s.check_typing {
+                    "HF Link/Repo: ${s.check_input}_  (Paste or type, Ctrl+U clear, Enter check)"
+                } else if s.check_input.is_empty() {
+                    "Press / (or click here) and paste a Hugging Face link or owner/repo"
+                } else {
+                    "HF Link/Repo: ${s.check_input}"
+                }
+                v.text(txt, tui.TextOptions { foreground: if s.check_typing { t_accent() } else { t_text() } })
+                if s.check_loading {
+                    v.text("Checking...", tui.TextOptions { foreground: t_accent(), bold: true })
+                }
             }
-            v.text(txt, tui.TextOptions { foreground: if s.check_typing { t_accent() } else { t_text() } })
-            if s.check_loading {
-                v.text("Checking...", tui.TextOptions { foreground: t_accent(), bold: true })
-            }
+            v.on_click(TuiMsg.ToggleCheckTyping)
         }
 
         v.scroll("check_scroll", tui.Scroll {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Fill,
+            offset_y: s.check_scroll_y,
             background: t_surface(),
             border: tui.Border.Rounded,
             border_color: t_accent(),
@@ -1208,6 +1278,9 @@ fn draw_check_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                         }
                         i = i + 1u64
                     }
+                    v.text("INSTALL COMMANDS", tui.TextOptions { foreground: t_gold(), bold: true })
+                    v.text("  Ollama   : ollama run hf.co/${rep.repo}", tui.TextOptions { foreground: t_muted() })
+                    v.text("  LM Studio: lms get ${rep.repo}", tui.TextOptions { foreground: t_muted() })
                 },
                 .None => {
                     v.text("Will this run on my computer?", tui.TextOptions { foreground: t_accent(), bold: true })
@@ -1217,6 +1290,8 @@ fn draw_check_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             }
         }
 
+        draw_status_banner(s, mut v)
+
         v.row(tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
@@ -1224,9 +1299,9 @@ fn draw_check_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             align: tui.Align.Center,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("/: Enter link | j/k: Select file | Enter: Install file | Esc: Models", tui.TextOptions { foreground: t_muted() })
-            if !s.status_msg.is_empty() {
-                v.text(s.status_msg, tui.TextOptions { foreground: t_accent(), bold: true })
+            v.text("/: Enter/Paste link | j/k: Select file | PgUp/PgDn/Wheel: Scroll | Enter: Install file | Esc: Models", tui.TextOptions { foreground: t_muted() })
+            if s.check_report.is_some() {
+                action_pill(mut v, "btn_chk_install", "Install Selected (Enter)", true, TuiMsg.CheckInstallFile)
             }
         }
     }
@@ -1307,13 +1382,15 @@ fn draw_personality_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                 v.scroll("soul_scroll", tui.Scroll {
                     width: tui.Sizing.Fill,
                     height: tui.Sizing.Fill,
+                    offset_y: s.soul_scroll_y,
                     background: t_bg(),
                     border: tui.Border.Rounded,
                     border_color: if s.editing_soul { t_accent() } else { t_border() },
                     padding: tui.Insets { left: 1u8, right: 1u8, top: 1u8, bottom: 1u8 },
+                    scrollbar: true,
                 }) { mut v =>
                     let shown = if s.soul_md.is_empty() {
-                        if s.editing_soul { "_" } else { "(Empty — press e to write your own SOUL.md, or t to load a starter template.)" }
+                        if s.editing_soul { "_" } else { "(Empty — press e or click Edit to write your own SOUL.md, or t for a starter template.)" }
                     } else if s.editing_soul {
                         "${s.soul_md}_"
                     } else {
@@ -1322,7 +1399,7 @@ fn draw_personality_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     v.text(shown, tui.TextOptions { foreground: if s.soul_md.is_empty() && !s.editing_soul { t_muted() } else { t_text() }, wrap: true })
                 }
                 v.row(tui.Box { gap: 1u8 }) { mut v =>
-                    action_pill(mut v, "btn_p_apply", "Set Style (Enter)", true, TuiMsg.PersonaApply)
+                    action_pill(mut v, "btn_p_apply", "Set Default (Enter)", true, TuiMsg.PersonaApply)
                     action_pill(mut v, "btn_p_edit", if s.editing_soul { "Save SOUL.md (Esc)" } else { "Edit SOUL.md (e)" }, false, TuiMsg.PersonaToggleSoulEdit)
                     action_pill(mut v, "btn_p_tpl", "Starter Template (t)", false, TuiMsg.PersonaLoadTemplate)
                     action_pill(mut v, "btn_p_clr", "Clear (x)", false, TuiMsg.PersonaClearSoul)
@@ -1330,16 +1407,14 @@ fn draw_personality_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             }
         }
 
+        draw_status_banner(s, mut v)
+
         v.row(tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
-            justify: tui.Justify.SpaceBetween,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("j/k: Move | Enter: Set Default & Chat Style | e: Edit SOUL.md | t: Template | x: Clear | Esc: Models", tui.TextOptions { foreground: t_muted() })
-            if !s.status_msg.is_empty() {
-                v.text(s.status_msg, tui.TextOptions { foreground: t_green(), bold: true })
-            }
+            v.text("j/k: Move | Enter: Set Default Style | e: Edit SOUL.md | t: Template | x: Clear | PgUp/PgDn/Wheel: Scroll | Esc: Models", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -1366,12 +1441,15 @@ fn draw_wiki_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             justify: tui.Justify.SpaceBetween,
             align: tui.Align.Center,
         }) { mut v =>
-            let txt = if s.wiki_typing {
-                "Decode name: ${s.wiki_input}_"
-            } else {
-                "Decode name (/ to edit): ${s.wiki_input}"
+            v.col_keyed("wiki_input_box", tui.Box { width: tui.Sizing.Fill }) { mut v =>
+                let txt = if s.wiki_typing {
+                    "Decode name: ${s.wiki_input}_  (Ctrl+U clear)"
+                } else {
+                    "Decode name (/ or click to edit): ${s.wiki_input}"
+                }
+                v.text(txt, tui.TextOptions { foreground: if s.wiki_typing { t_accent() } else { t_text() }, bold: true })
+                v.on_click(TuiMsg.ToggleWikiTyping)
             }
-            v.text(txt, tui.TextOptions { foreground: if s.wiki_typing { t_accent() } else { t_text() }, bold: true })
             v.row(tui.Box { gap: 1u8 }) { mut v =>
                 action_pill(mut v, "w_ex1", "1 Gemma 4", false, TuiMsg.WikiLoadExample { text: "gemma-4-12B-it-heretic-GGUF" })
                 action_pill(mut v, "w_ex2", "2 Ministral", false, TuiMsg.WikiLoadExample { text: "Ministral-3-14B-Instruct-2512-Q4_K_M" })
@@ -1409,21 +1487,22 @@ fn draw_wiki_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             v.text("  it / Instruct: chat-ready. Coder: coding specialist. R1 / Distill / Thinking: step-by-step reasoner. Flash / Mini: faster variant. Heretic / Abliterated / Uncensored: community edits reducing extra refusals. 2512 / 1214: release date codes.", tui.TextOptions { foreground: t_muted(), wrap: true })
         }
 
+        draw_status_banner(s, mut v)
+
         v.row(tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
-            justify: tui.Justify.SpaceBetween,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("/: Decode custom name | 1-4: Examples | j/k or PgUp/PgDn: Scroll | Esc: Models", tui.TextOptions { foreground: t_muted() })
-            if !s.status_msg.is_empty() {
-                v.text(s.status_msg, tui.TextOptions { foreground: t_accent(), bold: true })
-            }
+            v.text("/: Decode custom name | 1-4: Examples | j/k or PgUp/PgDn/Wheel: Scroll | Esc: Models", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
 
 fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
+    // Keep terminal dimensions live from the very first frame (before any manual resize event)
+    s.term_cols = v.width()
+    s.term_rows = v.height()
     match s.screen {
         TuiScreen.Browse => draw_browse_screen(mut s, mut v),
         TuiScreen.Chat => draw_chat_screen(mut s, mut v),
@@ -1446,9 +1525,19 @@ fn dispatch_chat_send(mut s: TuiState) -> tui.Action {
     let (model_id, tag) = match s.chat_model_id {
         .Some(mid) => match find_model(mid) {
             .Some(m) => (m.id.clone(), m.ollama_tag),
-            .None => return tui.Action.None,
+            .None => {
+                if !mid.trim().is_empty() {
+                    (mid.clone(), mid.clone())
+                } else {
+                    s.status_msg = "Pick a model first before chatting."
+                    return tui.Action.Redraw
+                }
+            },
         },
-        .None => return tui.Action.None,
+        .None => {
+            s.status_msg = "Pick a model first before chatting."
+            return tui.Action.Redraw
+        },
     }
     s.chat_history.push(ChatMessage { role: "user", content: trimmed })
     s.chat_input = ""
@@ -1462,17 +1551,25 @@ fn dispatch_chat_send(mut s: TuiState) -> tui.Action {
         model_id,
         tag,
         persona: s.chat_persona.clone(),
+        soul_md: s.soul_md.clone(),
         history: clone_chat_history(s.chat_history),
     })
     tui.Action.Redraw
 }
 
 fn switch_to_screen(mut s: TuiState, target: TuiScreen) -> tui.Action {
+    if s.editing_soul {
+        // Persist in-progress SOUL.md edits before leaving the editor
+        s.editing_soul = false
+        s.pending_jobs.push(WorkerJob.SavePersona {
+            preset_id: s.default_persona.clone(),
+            soul_md: s.soul_md.clone(),
+        })
+    }
     s.dragging_scrollbar = false
     s.searching = false
     s.hf_typing = false
     s.check_typing = false
-    s.editing_soul = false
     s.wiki_typing = false
     s.status_msg = ""
     if target == TuiScreen.Chat && s.chat_model_id.is_none() {
@@ -1494,8 +1591,10 @@ fn apply_selected_persona(mut s: TuiState) -> tui.Action {
     let id = presets[idx].id.clone()
     let name = presets[idx].name.clone()
     s.default_persona = id.clone()
-    s.chat_persona = id.clone()
-    s.status_msg = "Saving style '$name'..."
+    if s.chat_history.is_empty() && s.chat_session_id.is_empty() {
+        s.chat_persona = id.clone()
+    }
+    s.status_msg = "Saving default style '$name'..."
     s.pending_jobs.push(WorkerJob.SavePersona {
         preset_id: id,
         soul_md: s.soul_md.clone(),
@@ -1504,6 +1603,10 @@ fn apply_selected_persona(mut s: TuiState) -> tui.Action {
 }
 
 fn request_install_checked_file(mut s: TuiState) -> tui.Action {
+    if preferred_backend(s.backends).is_none() {
+        s.status_msg = "Install Ollama or LM Studio first, then press r to rescan."
+        return tui.Action.Redraw
+    }
     match s.check_report {
         .Some(rep) => {
             if rep.files.is_empty() {
@@ -1517,7 +1620,7 @@ fn request_install_checked_file(mut s: TuiState) -> tui.Action {
                 return tui.Action.Redraw
             }
             s.install_hf_repo = .Some(rep.repo.clone())
-            s.install_hf_quant = f.quant.clone()
+            s.install_hf_quant = sanitize_hf_tag(f.quant)
             tui.Action.Quit
         },
         .None => tui.Action.None,
@@ -1530,17 +1633,31 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
         TuiMsg.SetCategory { cat } => {
             s.active_cat = cat
             s.selected_idx = 0u64
+            s.browse_detail_scroll_y = 0u32
             s.status_msg = ""
             tui.Action.Redraw
         },
         TuiMsg.SelectIndex { index } => {
             s.selected_idx = index
+            s.browse_detail_scroll_y = 0u32
             s.status_msg = ""
             tui.Action.Redraw
         },
         TuiMsg.ToggleSearch => {
             s.searching = !s.searching
-            s.status_msg = if s.searching { "Type to filter, Enter/Esc when done." } else { "" }
+            s.status_msg = if s.searching { "Type to filter (Ctrl+U clears), Enter/Esc when done." } else { "" }
+            tui.Action.Redraw
+        },
+        TuiMsg.ToggleHfTyping => {
+            s.hf_typing = !s.hf_typing
+            tui.Action.Redraw
+        },
+        TuiMsg.ToggleCheckTyping => {
+            s.check_typing = !s.check_typing
+            tui.Action.Redraw
+        },
+        TuiMsg.ToggleWikiTyping => {
+            s.wiki_typing = !s.wiki_typing
             tui.Action.Redraw
         },
         TuiMsg.Rescan => {
@@ -1548,6 +1665,10 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             tui.Action.Quit
         },
         TuiMsg.RequestInstall => {
+            if preferred_backend(s.backends).is_none() {
+                s.status_msg = "Install Ollama or LM Studio first, then press r to rescan."
+                return tui.Action.Redraw
+            }
             let (recs, _) = tui_ordered_recs(s)
             if recs.len() > 0u64 {
                 let idx = tui_clamp_index(s.selected_idx, recs.len())
@@ -1584,18 +1705,26 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             tui.Action.Redraw
         },
         TuiMsg.SendChat => dispatch_chat_send(mut s),
-        TuiMsg.ChatReply { chat_gen, text, session_id, saved_ok, saved_session } => {
+        TuiMsg.ChatReply { chat_gen, ok, text, session_id, saved_ok, saved_session } => {
             if saved_session is .Some(sess) {
                 upsert_saved_session(mut s.saved_sessions, move sess)
             }
             if chat_gen == s.active_chat_gen {
-                if !session_id.is_empty() {
-                    s.chat_session_id = session_id
-                }
-                s.chat_history.push(ChatMessage { role: "assistant", content: text })
                 s.waiting_reply = false
-                s.chat_scroll_y = estimate_chat_max_scroll(s.chat_history, false, s.term_cols, s.term_rows)
-                s.status_msg = if saved_ok { "Saved." } else { "Reply received (could not save to disk)." }
+                if ok {
+                    if !session_id.is_empty() {
+                        s.chat_session_id = session_id
+                    }
+                    s.chat_history.push(ChatMessage { role: "assistant", content: text })
+                    s.chat_scroll_y = estimate_chat_max_scroll(s.chat_history, false, s.term_cols, s.term_rows)
+                    s.status_msg = if saved_ok { "Saved." } else { "Reply received (could not save to disk)." }
+                } else {
+                    // Pop the unanswered user message so failed Ollama calls never pollute chat history
+                    if !s.chat_history.is_empty() && s.chat_history[s.chat_history.len() - 1u64].role == "user" {
+                        try { let _ = s.chat_history.pop()? } catch { std.NotFound { .. } => () }
+                    }
+                    s.status_msg = text
+                }
             }
             tui.Action.Redraw
         },
@@ -1612,11 +1741,17 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                 tui.Action.None
             }
         },
-        TuiMsg.HfSearchDone { items, ok } => {
+        TuiMsg.HfSearchDone { gen, items, ok } => {
+            if gen != s.hf_search_gen {
+                return tui.Action.None
+            }
             s.hf_loading = false
             s.hf_results = items
             s.hf_idx = 0u64
-            s.status_msg = if ok { "Loaded ${s.hf_results.len()} models." } else { "Could not reach Hugging Face Hub." }
+            s.hf_scroll_y = 0u32
+            if s.screen == TuiScreen.HfHub {
+                s.status_msg = if ok { "Loaded ${s.hf_results.len()} models." } else { "Could not reach Hugging Face Hub." }
+            }
             tui.Action.Redraw
         },
         TuiMsg.CheckSelectFile { index } => {
@@ -1624,15 +1759,19 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             tui.Action.Redraw
         },
         TuiMsg.CheckInstallFile => request_install_checked_file(mut s),
-        TuiMsg.CheckInspectDone { report, repo } => {
+        TuiMsg.CheckInspectDone { gen, report, repo } => {
+            if gen != s.check_inspect_gen {
+                return tui.Action.None
+            }
             s.check_loading = false
             s.check_file_idx = 0u64
+            s.check_scroll_y = 0u32
             if report is .Some(rep) {
                 s.check_report = .Some(rep)
-                s.status_msg = "Checked $repo."
+                if s.screen == TuiScreen.CheckRun { s.status_msg = "Checked $repo." }
             } else {
                 s.check_report = .None
-                s.status_msg = "Couldn't inspect '$repo'. Check that it is public."
+                if s.screen == TuiScreen.CheckRun { s.status_msg = "Couldn't inspect '$repo'. Check that it is public." }
             }
             tui.Action.Redraw
         },
@@ -1651,12 +1790,13 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                 })
             } else {
                 s.editing_soul = true
-                s.status_msg = "Editing SOUL.md (press Esc to save)."
+                s.status_msg = "Editing SOUL.md (paste supported, Esc to save)."
             }
             tui.Action.Redraw
         },
         TuiMsg.PersonaLoadTemplate => {
-            s.soul_md = "# Companion Chat\n\n**Role:** Friendly local AI companion\n**Mission:** A cozy, private space for everyday chatting, roleplay, brainstorming, and help.\n**Tone:** Stay true to the selected conversation style and keep everything local."
+            s.soul_md = tui_soul_template()
+            s.soul_scroll_y = 0u32
             s.pending_jobs.push(WorkerJob.SavePersona {
                 preset_id: s.default_persona.clone(),
                 soul_md: s.soul_md.clone(),
@@ -1666,6 +1806,7 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
         },
         TuiMsg.PersonaClearSoul => {
             s.soul_md = ""
+            s.soul_scroll_y = 0u32
             s.pending_jobs.push(WorkerJob.SavePersona {
                 preset_id: s.default_persona.clone(),
                 soul_md: "",
@@ -1674,7 +1815,9 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             tui.Action.Redraw
         },
         TuiMsg.PersonaSaved { ok } => {
-            s.status_msg = if ok { "Personality saved!" } else { "Could not save personality to disk." }
+            if s.screen == TuiScreen.Personality {
+                s.status_msg = if ok { "Personality saved!" } else { "Could not save personality to disk." }
+            }
             tui.Action.Redraw
         },
         TuiMsg.WikiLoadExample { text } => {
@@ -1682,22 +1825,96 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             s.wiki_scroll_y = 0u32
             tui.Action.Redraw
         },
-        TuiMsg.Quit => tui.Action.Quit,
     }
 }
 
-fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
+fn ensure_row_visible(cur_scroll: u32, row_top: u32, row_height: u32, vis_rows: u32) -> u32 {
+    if row_top < cur_scroll {
+        row_top
+    } else if row_top + row_height > cur_scroll + vis_rows {
+        row_top + row_height - vis_rows
+    } else {
+        cur_scroll
+    }
+}
+
+fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
+    let vis_rows = if s.term_rows > 12u16 { (s.term_rows - 10u16).to_u32() } else { 8u32 }
     match ev {
+        terminal.Event.Paste { span } => {
+            let start = span.off.to_u64()
+            let plen = span.len.to_u64()
+            if plen == 0u64 || start > input.len() || plen > input.len() - start {
+                return tui.Action.None
+            }
+            let end = start + plen
+            let buf = std.bytes.Bytes.with_capacity(end - start)
+            let i = start
+            while i < end {
+                buf.push_byte(input[i])
+                i = i + 1u64
+            }
+            let pasted = std.text.from_utf8_lossy(buf.view_of())
+            if s.screen == TuiScreen.Chat {
+                let clean = sanitize_paste_text(pasted, false)
+                let (next, pos) = insert_str_at_cursor(s.chat_input, s.chat_cursor, clean)
+                s.chat_input = next
+                s.chat_cursor = pos
+                return tui.Action.Redraw
+            }
+            if s.screen == TuiScreen.Personality && s.editing_soul {
+                let clean = sanitize_paste_text(pasted, true)
+                s.soul_md = "${s.soul_md}$clean"
+                return tui.Action.Redraw
+            }
+            if s.screen == TuiScreen.CheckRun {
+                let clean = sanitize_paste_text(pasted, false).trim()
+                if s.check_typing {
+                    s.check_input = "${s.check_input}$clean"
+                } else {
+                    s.check_input = clean
+                    s.check_typing = true
+                }
+                return tui.Action.Redraw
+            }
+            if s.screen == TuiScreen.HfHub && s.hf_typing {
+                let clean = sanitize_paste_text(pasted, false)
+                s.hf_query = "${s.hf_query}$clean"
+                return tui.Action.Redraw
+            }
+            if s.screen == TuiScreen.Wiki && s.wiki_typing {
+                let clean = sanitize_paste_text(pasted, false).trim()
+                s.wiki_input = "${s.wiki_input}$clean"
+                return tui.Action.Redraw
+            }
+            if s.screen == TuiScreen.Browse && s.searching {
+                let clean = sanitize_paste_text(pasted, false)
+                s.search = "${s.search}$clean"
+                s.selected_idx = 0u64
+                return tui.Action.Redraw
+            }
+            tui.Action.None
+        },
         terminal.Event.Key { code, mods, kind, .. } => {
             if kind == terminal.KEY_RELEASE {
                 return tui.Action.None
             }
+            let is_ctrl_u = (mods & terminal.MOD_CTRL) != 0u8 && (code == 117u32 || code == 85u32)
 
             // --- Chat Screen ---
             if s.screen == TuiScreen.Chat {
-                // Ctrl+P cycles per-chat personality!
+                if is_ctrl_u {
+                    s.chat_input = ""
+                    s.chat_cursor = 0u64
+                    return tui.Action.Redraw
+                }
+                // Ctrl+P cycles per-chat personality forward (Ctrl+Shift+P backward)
                 if (mods & terminal.MOD_CTRL) != 0u8 && (code == 112u32 || code == 80u32) {
-                    s.chat_persona = next_persona_id(s.chat_persona)
+                    if (mods & terminal.MOD_SHIFT) != 0u8 {
+                        s.chat_persona = prev_persona_id(s.chat_persona)
+                    } else {
+                        s.chat_persona = next_persona_id(s.chat_persona)
+                    }
                     let name = persona_display_name(s.chat_persona)
                     s.status_msg = "This chat style: $name"
                     return tui.Action.Redraw
@@ -1751,7 +1968,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
                     return tui.Action.Redraw
                 }
                 if is_printable_key(mods, code) {
-                    let (next, pos) = insert_at_cursor(s.chat_input, s.chat_cursor, code.to_u8())
+                    let (next, pos) = insert_unicode_at_cursor(s.chat_input, s.chat_cursor, code)
                     s.chat_input = next
                     s.chat_cursor = pos
                     return tui.Action.Redraw
@@ -1762,21 +1979,36 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
             // --- History Screen ---
             if s.screen == TuiScreen.History {
                 if has_blocking_mods(mods) { return tui.Action.None }
+                let count = s.saved_sessions.len()
+                let max_h: u32 = (count * 3u64 + 2u64).to_u32()
                 if code == terminal.KEY_ESCAPE || code == 113u32 || code == 81u32 {
                     return switch_to_screen(mut s, TuiScreen.Browse)
                 }
                 if code == 106u32 || code == terminal.KEY_DOWN {
-                    let count = s.saved_sessions.len()
-                    if count > 0u64 && s.history_idx + 1u64 < count { s.history_idx = s.history_idx + 1u64 }
+                    if count > 0u64 && s.history_idx + 1u64 < count {
+                        s.history_idx = s.history_idx + 1u64
+                        s.history_scroll_y = ensure_row_visible(s.history_scroll_y, (s.history_idx * 3u64 + 2u64).to_u32(), 3u32, vis_rows)
+                    }
                     return tui.Action.Redraw
                 }
                 if code == 107u32 || code == terminal.KEY_UP {
-                    if s.history_idx > 0u64 { s.history_idx = s.history_idx - 1u64 }
+                    if s.history_idx > 0u64 {
+                        s.history_idx = s.history_idx - 1u64
+                        s.history_scroll_y = ensure_row_visible(s.history_scroll_y, (s.history_idx * 3u64 + 2u64).to_u32(), 3u32, vis_rows)
+                    }
+                    return tui.Action.Redraw
+                }
+                if code == terminal.KEY_PAGE_DOWN {
+                    s.history_scroll_y = clamp_scroll(s.history_scroll_y + 6u32, max_h)
+                    return tui.Action.Redraw
+                }
+                if code == terminal.KEY_PAGE_UP {
+                    s.history_scroll_y = if s.history_scroll_y > 6u32 { s.history_scroll_y - 6u32 } else { 0u32 }
                     return tui.Action.Redraw
                 }
                 if is_enter_key(code) { return resume_session_at(mut s, s.history_idx) }
                 if code == 100u32 || code == 68u32 { // d
-                    if s.history_idx < s.saved_sessions.len() {
+                    if s.history_idx < count {
                         s.delete_session_id = .Some(s.saved_sessions[s.history_idx].id.clone())
                         return tui.Action.Quit
                     }
@@ -1787,6 +2019,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
             // --- HF Hub Screen ---
             if s.screen == TuiScreen.HfHub {
                 if s.hf_typing {
+                    if is_ctrl_u { s.hf_query = ""; return tui.Action.Redraw }
                     if code == terminal.KEY_ESCAPE { s.hf_typing = false; return tui.Action.Redraw }
                     if is_enter_key(code) {
                         s.hf_typing = false
@@ -1797,26 +2030,42 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
                         return tui.Action.Redraw
                     }
                     if is_printable_key(mods, code) {
-                        s.hf_query = append_ascii_char(s.hf_query, code.to_u8())
+                        s.hf_query = append_unicode_char(s.hf_query, code)
                         return tui.Action.Redraw
                     }
                     return tui.Action.None
                 }
                 if has_blocking_mods(mods) { return tui.Action.None }
+                let hcnt = s.hf_results.len()
+                let max_hf: u32 = (hcnt * 5u64 + 4u64).to_u32()
                 if code == terminal.KEY_ESCAPE || code == 113u32 || code == 81u32 { return switch_to_screen(mut s, TuiScreen.Browse) }
                 if code == 47u32 { s.hf_typing = true; return tui.Action.Redraw }
                 if code == 115u32 || code == 83u32 { return trigger_hf_search(mut s) }
                 if code == 106u32 || code == terminal.KEY_DOWN {
-                    if s.hf_results.len() > 0u64 && s.hf_idx + 1u64 < s.hf_results.len() { s.hf_idx = s.hf_idx + 1u64 }
+                    if hcnt > 0u64 && s.hf_idx + 1u64 < hcnt {
+                        s.hf_idx = s.hf_idx + 1u64
+                        s.hf_scroll_y = ensure_row_visible(s.hf_scroll_y, (s.hf_idx * 5u64).to_u32(), 5u32, vis_rows)
+                    }
                     return tui.Action.Redraw
                 }
                 if code == 107u32 || code == terminal.KEY_UP {
-                    if s.hf_idx > 0u64 { s.hf_idx = s.hf_idx - 1u64 }
+                    if s.hf_idx > 0u64 {
+                        s.hf_idx = s.hf_idx - 1u64
+                        s.hf_scroll_y = ensure_row_visible(s.hf_scroll_y, (s.hf_idx * 5u64).to_u32(), 5u32, vis_rows)
+                    }
+                    return tui.Action.Redraw
+                }
+                if code == terminal.KEY_PAGE_DOWN {
+                    s.hf_scroll_y = clamp_scroll(s.hf_scroll_y + 8u32, max_hf)
+                    return tui.Action.Redraw
+                }
+                if code == terminal.KEY_PAGE_UP {
+                    s.hf_scroll_y = if s.hf_scroll_y > 8u32 { s.hf_scroll_y - 8u32 } else { 0u32 }
                     return tui.Action.Redraw
                 }
                 if is_enter_key(code) {
-                    if s.hf_results.len() > 0u64 {
-                        let idx = tui_clamp_index(s.hf_idx, s.hf_results.len())
+                    if hcnt > 0u64 {
+                        let idx = tui_clamp_index(s.hf_idx, hcnt)
                         let repo = s.hf_results[idx].id.clone()
                         return trigger_hf_inspect(mut s, repo)
                     }
@@ -1828,6 +2077,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
             // --- Will This Run? Screen ---
             if s.screen == TuiScreen.CheckRun {
                 if s.check_typing {
+                    if is_ctrl_u { s.check_input = ""; return tui.Action.Redraw }
                     if code == terminal.KEY_ESCAPE { s.check_typing = false; return tui.Action.Redraw }
                     if is_enter_key(code) {
                         s.check_typing = false
@@ -1839,24 +2089,46 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
                         return tui.Action.Redraw
                     }
                     if is_printable_key(mods, code) {
-                        s.check_input = append_ascii_char(s.check_input, code.to_u8())
+                        s.check_input = append_unicode_char(s.check_input, code)
                         return tui.Action.Redraw
                     }
                     return tui.Action.None
                 }
                 if has_blocking_mods(mods) { return tui.Action.None }
+                let max_chk: u32 = match s.check_report {
+                    .Some(rep) => (22u64 + rep.files.len() * 2u64).to_u32(),
+                    .None => 10u32,
+                }
                 if code == terminal.KEY_ESCAPE || code == 113u32 || code == 81u32 { return switch_to_screen(mut s, TuiScreen.Browse) }
                 if code == 47u32 { s.check_typing = true; return tui.Action.Redraw }
                 if code == 106u32 || code == terminal.KEY_DOWN {
                     if s.check_report is .Some(rep) {
                         if rep.files.len() > 0u64 && s.check_file_idx + 1u64 < rep.files.len() {
                             s.check_file_idx = s.check_file_idx + 1u64
+                            let frow = (16u64 + s.check_file_idx * 2u64).to_u32()
+                            s.check_scroll_y = ensure_row_visible(s.check_scroll_y, frow, 2u32, vis_rows)
+                        } else {
+                            s.check_scroll_y = clamp_scroll(s.check_scroll_y + 2u32, max_chk)
                         }
                     }
                     return tui.Action.Redraw
                 }
                 if code == 107u32 || code == terminal.KEY_UP {
-                    if s.check_file_idx > 0u64 { s.check_file_idx = s.check_file_idx - 1u64 }
+                    if s.check_file_idx > 0u64 {
+                        s.check_file_idx = s.check_file_idx - 1u64
+                        let frow = (16u64 + s.check_file_idx * 2u64).to_u32()
+                        s.check_scroll_y = ensure_row_visible(s.check_scroll_y, frow, 2u32, vis_rows)
+                    } else if s.check_scroll_y > 0u32 {
+                        s.check_scroll_y = if s.check_scroll_y > 2u32 { s.check_scroll_y - 2u32 } else { 0u32 }
+                    }
+                    return tui.Action.Redraw
+                }
+                if code == terminal.KEY_PAGE_DOWN {
+                    s.check_scroll_y = clamp_scroll(s.check_scroll_y + 6u32, max_chk)
+                    return tui.Action.Redraw
+                }
+                if code == terminal.KEY_PAGE_UP {
+                    s.check_scroll_y = if s.check_scroll_y > 6u32 { s.check_scroll_y - 6u32 } else { 0u32 }
                     return tui.Action.Redraw
                 }
                 if is_enter_key(code) {
@@ -1868,25 +2140,35 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
             // --- Personality & SOUL.md Screen ---
             if s.screen == TuiScreen.Personality {
                 if s.editing_soul {
-                    if code == terminal.KEY_ESCAPE {
-                        s.editing_soul = false
-                        s.status_msg = "Saving SOUL.md..."
-                        s.pending_jobs.push(WorkerJob.SavePersona {
-                            preset_id: s.default_persona.clone(),
-                            soul_md: s.soul_md.clone(),
-                        })
+                    if is_ctrl_u {
+                        s.soul_md = ""
+                        s.soul_scroll_y = 0u32
                         return tui.Action.Redraw
                     }
+                    if code == terminal.KEY_ESCAPE {
+                        return on_msg(mut s, TuiMsg.PersonaToggleSoulEdit)
+                    }
                     if is_enter_key(code) {
-                        s.soul_md = append_ascii_char(s.soul_md, 10u8)
+                        s.soul_md = append_unicode_char(s.soul_md, 10u32)
+                        let lines = estimate_wrapped_lines(s.soul_md, 45u64).to_u32()
+                        if lines > vis_rows { s.soul_scroll_y = lines - vis_rows + 2u32 }
                         return tui.Action.Redraw
                     }
                     if code == terminal.KEY_BACKSPACE {
                         s.soul_md = drop_last_char(s.soul_md)
                         return tui.Action.Redraw
                     }
+                    if code == terminal.KEY_PAGE_UP {
+                        s.soul_scroll_y = if s.soul_scroll_y > 4u32 { s.soul_scroll_y - 4u32 } else { 0u32 }
+                        return tui.Action.Redraw
+                    }
+                    if code == terminal.KEY_PAGE_DOWN {
+                        let max_sm = estimate_wrapped_lines(s.soul_md, 45u64).to_u32()
+                        s.soul_scroll_y = clamp_scroll(s.soul_scroll_y + 4u32, max_sm)
+                        return tui.Action.Redraw
+                    }
                     if is_printable_key(mods, code) {
-                        s.soul_md = append_ascii_char(s.soul_md, code.to_u8())
+                        s.soul_md = append_unicode_char(s.soul_md, code)
                         return tui.Action.Redraw
                     }
                     return tui.Action.None
@@ -1903,27 +2185,16 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
                     return tui.Action.Redraw
                 }
                 if is_enter_key(code) { return apply_selected_persona(mut s) }
-                if code == 101u32 || code == 69u32 { // e
-                    s.editing_soul = true
-                    s.status_msg = "Editing SOUL.md (press Esc to save)."
+                if code == 101u32 || code == 69u32 { return on_msg(mut s, TuiMsg.PersonaToggleSoulEdit) }
+                if code == 116u32 || code == 84u32 { return on_msg(mut s, TuiMsg.PersonaLoadTemplate) }
+                if code == 120u32 || code == 88u32 { return on_msg(mut s, TuiMsg.PersonaClearSoul) }
+                if code == terminal.KEY_PAGE_UP {
+                    s.soul_scroll_y = if s.soul_scroll_y > 4u32 { s.soul_scroll_y - 4u32 } else { 0u32 }
                     return tui.Action.Redraw
                 }
-                if code == 116u32 || code == 84u32 { // t
-                    s.soul_md = "# Companion Chat\n\n**Role:** Friendly local AI companion\n**Mission:** A cozy, private space for everyday chatting, roleplay, brainstorming, and help.\n**Tone:** Stay true to the selected conversation style and keep everything local."
-                    s.pending_jobs.push(WorkerJob.SavePersona {
-                        preset_id: s.default_persona.clone(),
-                        soul_md: s.soul_md.clone(),
-                    })
-                    s.status_msg = "Loaded starter SOUL.md template!"
-                    return tui.Action.Redraw
-                }
-                if code == 120u32 || code == 88u32 { // x
-                    s.soul_md = ""
-                    s.pending_jobs.push(WorkerJob.SavePersona {
-                        preset_id: s.default_persona.clone(),
-                        soul_md: "",
-                    })
-                    s.status_msg = "Cleared SOUL.md."
+                if code == terminal.KEY_PAGE_DOWN {
+                    let max_sm = estimate_wrapped_lines(s.soul_md, 45u64).to_u32()
+                    s.soul_scroll_y = clamp_scroll(s.soul_scroll_y + 4u32, max_sm)
                     return tui.Action.Redraw
                 }
                 return tui.Action.None
@@ -1932,20 +2203,22 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
             // --- Wiki Screen ---
             if s.screen == TuiScreen.Wiki {
                 if s.wiki_typing {
+                    if is_ctrl_u { s.wiki_input = ""; return tui.Action.Redraw }
                     if code == terminal.KEY_ESCAPE || is_enter_key(code) { s.wiki_typing = false; return tui.Action.Redraw }
                     if code == terminal.KEY_BACKSPACE { s.wiki_input = drop_last_char(s.wiki_input); return tui.Action.Redraw }
-                    if is_printable_key(mods, code) { s.wiki_input = append_ascii_char(s.wiki_input, code.to_u8()); return tui.Action.Redraw }
+                    if is_printable_key(mods, code) { s.wiki_input = append_unicode_char(s.wiki_input, code); return tui.Action.Redraw }
                     return tui.Action.None
                 }
                 if has_blocking_mods(mods) { return tui.Action.None }
+                let max_wiki: u32 = (decode_model_name(s.wiki_input).len() * 2u64 + 26u64).to_u32()
                 if code == terminal.KEY_ESCAPE || code == 113u32 || code == 81u32 { return switch_to_screen(mut s, TuiScreen.Browse) }
                 if code == 47u32 { s.wiki_typing = true; return tui.Action.Redraw }
-                if code == 49u32 { s.wiki_input = "gemma-4-12B-it-heretic-GGUF"; return tui.Action.Redraw }
-                if code == 50u32 { s.wiki_input = "Ministral-3-14B-Instruct-2512-Q4_K_M"; return tui.Action.Redraw }
-                if code == 51u32 { s.wiki_input = "Qwen4-35B-A3B-IQ4_XS"; return tui.Action.Redraw }
-                if code == 52u32 { s.wiki_input = "DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"; return tui.Action.Redraw }
+                if code == 49u32 { return on_msg(mut s, TuiMsg.WikiLoadExample { text: "gemma-4-12B-it-heretic-GGUF" }) }
+                if code == 50u32 { return on_msg(mut s, TuiMsg.WikiLoadExample { text: "Ministral-3-14B-Instruct-2512-Q4_K_M" }) }
+                if code == 51u32 { return on_msg(mut s, TuiMsg.WikiLoadExample { text: "Qwen4-35B-A3B-IQ4_XS" }) }
+                if code == 52u32 { return on_msg(mut s, TuiMsg.WikiLoadExample { text: "DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF" }) }
                 if code == 106u32 || code == terminal.KEY_DOWN || code == terminal.KEY_PAGE_DOWN {
-                    s.wiki_scroll_y = s.wiki_scroll_y + 3u32
+                    s.wiki_scroll_y = clamp_scroll(s.wiki_scroll_y + 3u32, max_wiki)
                     return tui.Action.Redraw
                 }
                 if code == 107u32 || code == terminal.KEY_UP || code == terminal.KEY_PAGE_UP {
@@ -1957,6 +2230,11 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
 
             // --- Browse Screen ---
             if s.searching {
+                if is_ctrl_u {
+                    s.search = ""
+                    s.selected_idx = 0u64
+                    return tui.Action.Redraw
+                }
                 if code == terminal.KEY_ESCAPE || is_enter_key(code) {
                     s.searching = false
                     s.status_msg = ""
@@ -1968,7 +2246,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
                     return tui.Action.Redraw
                 }
                 if is_printable_key(mods, code) {
-                    s.search = append_ascii_char(s.search, code.to_u8())
+                    s.search = append_unicode_char(s.search, code)
                     s.selected_idx = 0u64
                     return tui.Action.Redraw
                 }
@@ -1979,14 +2257,28 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
             if code == 113u32 || code == 81u32 || code == terminal.KEY_ESCAPE { return tui.Action.Quit }
             if code == 106u32 || code == terminal.KEY_DOWN {
                 let (recs, _) = tui_ordered_recs(s)
-                if recs.len() > 0u64 && s.selected_idx + 1u64 < recs.len() { s.selected_idx = s.selected_idx + 1u64 }
+                if recs.len() > 0u64 && s.selected_idx + 1u64 < recs.len() {
+                    s.selected_idx = s.selected_idx + 1u64
+                    s.browse_detail_scroll_y = 0u32
+                }
                 return tui.Action.Redraw
             }
             if code == 107u32 || code == terminal.KEY_UP {
-                if s.selected_idx > 0u64 { s.selected_idx = s.selected_idx - 1u64 }
+                if s.selected_idx > 0u64 {
+                    s.selected_idx = s.selected_idx - 1u64
+                    s.browse_detail_scroll_y = 0u32
+                }
                 return tui.Action.Redraw
             }
-            if code == 47u32 { s.searching = true; s.status_msg = "Type to filter, Enter/Esc when done."; return tui.Action.Redraw }
+            if code == terminal.KEY_PAGE_DOWN {
+                s.browse_detail_scroll_y = clamp_scroll(s.browse_detail_scroll_y + 4u32, 30u32)
+                return tui.Action.Redraw
+            }
+            if code == terminal.KEY_PAGE_UP {
+                s.browse_detail_scroll_y = if s.browse_detail_scroll_y > 4u32 { s.browse_detail_scroll_y - 4u32 } else { 0u32 }
+                return tui.Action.Redraw
+            }
+            if code == 47u32 { s.searching = true; s.status_msg = "Type to filter (Ctrl+U clears), Enter/Esc when done."; return tui.Action.Redraw }
             if code == 114u32 || code == 82u32 { s.rescan_requested = true; return tui.Action.Quit }
             if code == 104u32 || code == 72u32 { return switch_to_screen(mut s, TuiScreen.History) }
             if code == 102u32 || code == 70u32 { return switch_to_screen(mut s, TuiScreen.HfHub) }
@@ -1999,19 +2291,35 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
                 if recs.len() > 0u64 {
                     let idx = tui_clamp_index(s.selected_idx, recs.len())
                     if is_model_installed(recs[idx].model, s.installed_tags) {
-                        return open_chat_for_selected(mut s)
+                        s.active_chat_gen = s.active_chat_gen + 1u64
+                        s.chat_model_id = .Some(recs[idx].model.id.clone())
+                        s.chat_session_id = ""
+                        s.chat_persona = s.default_persona.clone()
+                        s.chat_history.clear()
+                        s.chat_scroll_y = 0u32
+                        s.dragging_scrollbar = false
+                        s.waiting_reply = false
+                        s.screen = TuiScreen.Chat
+                        s.chat_input = ""
+                        s.chat_cursor = 0u64
+                        s.status_msg = ""
+                        return tui.Action.Redraw
+                    }
+                    if preferred_backend(s.backends).is_none() {
+                        s.status_msg = "Install Ollama or LM Studio first, then press r to rescan."
+                        return tui.Action.Redraw
                     }
                     s.install_model_id = .Some(recs[idx].model.id.clone())
                     return tui.Action.Quit
                 }
                 return tui.Action.None
             }
-            if code == 48u32 { s.active_cat = .None; s.selected_idx = 0u64; return tui.Action.Redraw }
-            if code == 49u32 { s.active_cat = .Some(Category.Coding); s.selected_idx = 0u64; return tui.Action.Redraw }
-            if code == 50u32 { s.active_cat = .Some(Category.Research); s.selected_idx = 0u64; return tui.Action.Redraw }
-            if code == 51u32 { s.active_cat = .Some(Category.Companion); s.selected_idx = 0u64; return tui.Action.Redraw }
-            if code == 52u32 { s.active_cat = .Some(Category.Math); s.selected_idx = 0u64; return tui.Action.Redraw }
-            if code == 53u32 { s.active_cat = .Some(Category.General); s.selected_idx = 0u64; return tui.Action.Redraw }
+            if code == 48u32 { s.active_cat = .None; s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
+            if code == 49u32 { s.active_cat = .Some(Category.Coding); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
+            if code == 50u32 { s.active_cat = .Some(Category.Research); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
+            if code == 51u32 { s.active_cat = .Some(Category.Companion); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
+            if code == 52u32 { s.active_cat = .Some(Category.Math); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
+            if code == 53u32 { s.active_cat = .Some(Category.General); s.selected_idx = 0u64; s.browse_detail_scroll_y = 0u32; return tui.Action.Redraw }
             tui.Action.None
         },
         terminal.Event.Resize { cols, rows, .. } => {
@@ -2021,14 +2329,78 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
             s.chat_scroll_y = clamp_scroll(s.chat_scroll_y, max_s)
             tui.Action.Redraw
         },
-        terminal.Event.Mouse { kind, col, row, .. } => {
+        terminal.Event.Mouse { kind, button, col, row, .. } => {
+            // Mouse wheel across all scrollable screens
             if s.screen == TuiScreen.Wiki {
+                let max_wiki: u32 = (decode_model_name(s.wiki_input).len() * 2u64 + 26u64).to_u32()
                 if kind == terminal.MOUSE_SCROLL_UP {
                     s.wiki_scroll_y = if s.wiki_scroll_y > 3u32 { s.wiki_scroll_y - 3u32 } else { 0u32 }
                     return tui.Action.Redraw
                 }
                 if kind == terminal.MOUSE_SCROLL_DOWN {
-                    s.wiki_scroll_y = s.wiki_scroll_y + 3u32
+                    s.wiki_scroll_y = clamp_scroll(s.wiki_scroll_y + 3u32, max_wiki)
+                    return tui.Action.Redraw
+                }
+                return tui.Action.None
+            }
+            if s.screen == TuiScreen.History {
+                let max_h: u32 = (s.saved_sessions.len() * 3u64 + 2u64).to_u32()
+                if kind == terminal.MOUSE_SCROLL_UP {
+                    s.history_scroll_y = if s.history_scroll_y > 3u32 { s.history_scroll_y - 3u32 } else { 0u32 }
+                    return tui.Action.Redraw
+                }
+                if kind == terminal.MOUSE_SCROLL_DOWN {
+                    s.history_scroll_y = clamp_scroll(s.history_scroll_y + 3u32, max_h)
+                    return tui.Action.Redraw
+                }
+                return tui.Action.None
+            }
+            if s.screen == TuiScreen.HfHub {
+                let max_hf: u32 = (s.hf_results.len() * 5u64 + 4u64).to_u32()
+                if kind == terminal.MOUSE_SCROLL_UP {
+                    s.hf_scroll_y = if s.hf_scroll_y > 3u32 { s.hf_scroll_y - 3u32 } else { 0u32 }
+                    return tui.Action.Redraw
+                }
+                if kind == terminal.MOUSE_SCROLL_DOWN {
+                    s.hf_scroll_y = clamp_scroll(s.hf_scroll_y + 3u32, max_hf)
+                    return tui.Action.Redraw
+                }
+                return tui.Action.None
+            }
+            if s.screen == TuiScreen.CheckRun {
+                let max_chk: u32 = match s.check_report {
+                    .Some(rep) => (22u64 + rep.files.len() * 2u64).to_u32(),
+                    .None => 10u32,
+                }
+                if kind == terminal.MOUSE_SCROLL_UP {
+                    s.check_scroll_y = if s.check_scroll_y > 3u32 { s.check_scroll_y - 3u32 } else { 0u32 }
+                    return tui.Action.Redraw
+                }
+                if kind == terminal.MOUSE_SCROLL_DOWN {
+                    s.check_scroll_y = clamp_scroll(s.check_scroll_y + 3u32, max_chk)
+                    return tui.Action.Redraw
+                }
+                return tui.Action.None
+            }
+            if s.screen == TuiScreen.Personality {
+                let max_sm = estimate_wrapped_lines(s.soul_md, 45u64).to_u32()
+                if kind == terminal.MOUSE_SCROLL_UP {
+                    s.soul_scroll_y = if s.soul_scroll_y > 3u32 { s.soul_scroll_y - 3u32 } else { 0u32 }
+                    return tui.Action.Redraw
+                }
+                if kind == terminal.MOUSE_SCROLL_DOWN {
+                    s.soul_scroll_y = clamp_scroll(s.soul_scroll_y + 3u32, max_sm)
+                    return tui.Action.Redraw
+                }
+                return tui.Action.None
+            }
+            if s.screen == TuiScreen.Browse {
+                if kind == terminal.MOUSE_SCROLL_UP {
+                    s.browse_detail_scroll_y = if s.browse_detail_scroll_y > 3u32 { s.browse_detail_scroll_y - 3u32 } else { 0u32 }
+                    return tui.Action.Redraw
+                }
+                if kind == terminal.MOUSE_SCROLL_DOWN {
+                    s.browse_detail_scroll_y = clamp_scroll(s.browse_detail_scroll_y + 3u32, 30u32)
                     return tui.Action.Redraw
                 }
                 return tui.Action.None
@@ -2046,10 +2418,10 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
                 s.chat_scroll_y = clamp_scroll(s.chat_scroll_y + 3u32, max_s)
                 return tui.Action.Redraw
             }
-            if kind == terminal.MOUSE_PRESS {
+            if kind == terminal.MOUSE_PRESS && button == 0u8 {
                 let c_total = s.term_cols.to_u32()
                 let r_total = s.term_rows.to_u32()
-                if col + 2u32 >= c_total && row >= 6u32 && row + 5u32 <= r_total {
+                if col + 3u32 >= c_total && row >= 4u32 && row + 5u32 <= r_total {
                     s.dragging_scrollbar = true
                     s.chat_scroll_y = scroll_offset_for_row(row, s.term_rows, max_s)
                     return tui.Action.Redraw
@@ -2067,6 +2439,26 @@ fn on_event(mut s: TuiState, ev: terminal.Event, _input: [u8]) -> tui.Action {
             tui.Action.None
         },
         _ => tui.Action.None,
+    }
+}
+
+fn flush_pending_jobs(mut s: TuiState, req_sink: std.sync.Sink<WorkerJob>) {
+    let jobs = std.mem.replace(mut s.pending_jobs, std.Vec.new<WorkerJob>())
+    for job in move jobs {
+        let is_chat = job is WorkerJob.Chat { .. }
+        let is_hf = job is WorkerJob.HfSearch { .. }
+        let is_chk = job is WorkerJob.HfInspect { .. }
+        if req_sink.try_send(move job).is_err() {
+            if is_chat {
+                s.waiting_reply = false
+                if !s.chat_history.is_empty() && s.chat_history[s.chat_history.len() - 1u64].role == "user" {
+                    try { let _ = s.chat_history.pop()? } catch { std.NotFound { .. } => () }
+                }
+            }
+            if is_hf { s.hf_loading = false }
+            if is_chk { s.check_loading = false }
+            s.status_msg = "Background queue is busy. Try again."
+        }
     }
 }
 
@@ -2090,14 +2482,19 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
     let chat_persona = default_persona.clone()
     let active_chat_gen: u64 = 0u64
     let chat_history = std.Vec.new<ChatMessage>()
+    let chat_scroll_y: u32 = 0u32
     let history_idx: u64 = 0u64
+    let history_scroll_y: u32 = 0u32
     let hf_query = ""
     let hf_results = std.Vec.new<HfSearchItem>()
     let hf_idx: u64 = 0u64
+    let hf_scroll_y: u32 = 0u32
     let check_input = ""
     let check_report: std.Option<HfRepoReport> = .None
     let check_file_idx: u64 = 0u64
+    let check_scroll_y: u32 = 0u32
     let wiki_input = "gemma-4-12B-it-heretic-GGUF"
+    let wiki_scroll_y: u32 = 0u32
     let term_cols: u16 = 100u16
     let term_rows: u16 = 30u16
     let session_seq: u64 = 0u64
@@ -2130,6 +2527,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             search: search.clone(),
             searching: false,
             selected_idx,
+            browse_detail_scroll_y: 0u32,
             status_msg: status_msg.clone(),
             rescan_requested: false,
             install_model_id: .None,
@@ -2142,7 +2540,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             chat_input: "",
             chat_cursor: 0u64,
             chat_history: clone_chat_history(chat_history),
-            chat_scroll_y: 0u32,
+            chat_scroll_y,
             dragging_scrollbar: false,
             term_cols,
             term_rows,
@@ -2151,25 +2549,31 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             saved_sessions: clone_sessions(saved_sessions),
             installed_tags: clone_str_vec(installed_tags),
             history_idx,
+            history_scroll_y,
             delete_session_id: .None,
             hf_query: hf_query.clone(),
             hf_typing: false,
             hf_loading: false,
+            hf_search_gen: 0u64,
             hf_results: clone_hf_search_items(hf_results),
             hf_idx,
+            hf_scroll_y,
             check_input: check_input.clone(),
             check_typing: false,
             check_loading: false,
+            check_inspect_gen: 0u64,
             check_report: match check_report { .Some(r) => .Some(clone_hf_report(r)), .None => .None },
             check_file_idx,
+            check_scroll_y,
             default_persona: default_persona.clone(),
             soul_md: soul_md.clone(),
             soul_path: soul_md_path(pdir),
             persona_idx: persona_index_of(default_persona),
             editing_soul: false,
+            soul_scroll_y: 0u32,
             wiki_input: wiki_input.clone(),
             wiki_typing: false,
-            wiki_scroll_y: 0u32,
+            wiki_scroll_y,
         }
 
         // Unified background worker: chat, HF Hub search, Will-this-run inspect, and persona save.
@@ -2179,21 +2583,32 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                 loop {
                     let job = try { req_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
                     match move job {
-                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, history } => {
-                            let eff_persona = if !persona.is_empty() && find_persona_preset(persona).is_some() {
-                                persona
-                            } else {
-                                load_active_persona(pdir)
+                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, soul_md: job_soul, history } => {
+                            let eff_persona = match find_persona_preset(persona) {
+                                .Some(p) => p.id,
+                                .None => load_active_persona(pdir),
                             }
-                            let sys_prompt = build_system_prompt(eff_persona, load_soul_md(pdir))
+                            let sys_prompt = build_system_prompt(eff_persona, job_soul)
                             let with_sys = apply_system_prompt(history, sys_prompt)
-                            let reply = ollama_chat_reply(tag, with_sys)
-                            let ts = std.sys.Clock.now()
-                            let sid = if session_id.is_empty() {
+                            let (ok, reply) = ollama_chat_reply_result(tag, with_sys)
+                            if !ok {
+                                let _ = reply_sink.send(TuiMsg.ChatReply {
+                                    chat_gen,
+                                    ok: false,
+                                    text: reply,
+                                    session_id,
+                                    saved_ok: false,
+                                    saved_session: .None,
+                                })
+                                let _ = waker.wake()
+                                continue
+                            }
+                            let ts = current_unix_secs()
+                            let sid = if is_safe_session_id(session_id) {
+                                session_id
+                            } else {
                                 seq = seq + 1u64
                                 make_session_id(ts, seq, model_id)
-                            } else {
-                                session_id
                             }
                             let full = clone_chat_history(history)
                             full.push(ChatMessage { role: "assistant", content: reply.clone() })
@@ -2209,6 +2624,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             let saved_opt: std.Option<ChatSession> = if saved_ok { .Some(clone_session(sess)) } else { .None }
                             let _ = reply_sink.send(TuiMsg.ChatReply {
                                 chat_gen,
+                                ok: true,
                                 text: reply,
                                 session_id: sid,
                                 saved_ok,
@@ -2216,26 +2632,26 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             })
                             let _ = waker.wake()
                         },
-                        WorkerJob.HfSearch { query } => {
+                        WorkerJob.HfSearch { gen, query } => {
                             match hf_fetch_search_raw(query) {
                                 .Some(raw) => {
                                     let items = parse_hf_search_json(raw)
-                                    let _ = reply_sink.send(TuiMsg.HfSearchDone { items, ok: true })
+                                    let _ = reply_sink.send(TuiMsg.HfSearchDone { gen, items, ok: true })
                                 },
                                 .None => {
-                                    let _ = reply_sink.send(TuiMsg.HfSearchDone { items: std.Vec.new<HfSearchItem>(), ok: false })
+                                    let _ = reply_sink.send(TuiMsg.HfSearchDone { gen, items: std.Vec.new<HfSearchItem>(), ok: false })
                                 },
                             }
                             let _ = waker.wake()
                         },
-                        WorkerJob.HfInspect { repo, hw: job_hw } => {
+                        WorkerJob.HfInspect { gen, repo, hw: job_hw } => {
                             match hf_fetch_repo_raw(repo) {
                                 .Some(raw) => {
                                     let rep = build_hf_repo_report(job_hw, repo, raw)
-                                    let _ = reply_sink.send(TuiMsg.CheckInspectDone { report: .Some(rep), repo })
+                                    let _ = reply_sink.send(TuiMsg.CheckInspectDone { gen, report: .Some(rep), repo })
                                 },
                                 .None => {
-                                    let _ = reply_sink.send(TuiMsg.CheckInspectDone { report: .None, repo })
+                                    let _ = reply_sink.send(TuiMsg.CheckInspectDone { gen, report: .None, repo })
                                 },
                             }
                             let _ = waker.wake()
@@ -2258,28 +2674,12 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                 draw_tui,
                 |mut s: TuiState, move msg: TuiMsg| {
                     let act = on_msg(mut s, move msg)
-                    let jobs = std.mem.replace(mut s.pending_jobs, std.Vec.new<WorkerJob>())
-                    for job in move jobs {
-                        if req_sink.try_send(move job).is_err() {
-                            s.waiting_reply = false
-                            s.hf_loading = false
-                            s.check_loading = false
-                            s.status_msg = "Background queue is busy. Try again."
-                        }
-                    }
+                    flush_pending_jobs(mut s, req_sink)
                     act
                 },
                 |mut s: TuiState, ev: terminal.Event, input: [u8]| {
                     let act = on_event(mut s, ev, input)
-                    let jobs = std.mem.replace(mut s.pending_jobs, std.Vec.new<WorkerJob>())
-                    for job in move jobs {
-                        if req_sink.try_send(move job).is_err() {
-                            s.waiting_reply = false
-                            s.hf_loading = false
-                            s.check_loading = false
-                            s.status_msg = "Background queue is busy. Try again."
-                        }
-                    }
+                    flush_pending_jobs(mut s, req_sink)
                     act
                 },
             )
@@ -2291,7 +2691,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         terminal.WakeChannel.close(move wch)
         std.sync.Channel.release(move rx_ch)
 
-        // Preserve navigation state & terminal dimensions across re-entries
+        // Preserve navigation state, scroll positions & terminal dimensions across re-entries
         screen = state.screen
         active_cat = state.active_cat
         search = state.search
@@ -2301,22 +2701,30 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         chat_persona = state.chat_persona
         active_chat_gen = state.active_chat_gen
         chat_history = state.chat_history
+        chat_scroll_y = state.chat_scroll_y
         history_idx = state.history_idx
+        history_scroll_y = state.history_scroll_y
         hf_query = state.hf_query
         hf_results = state.hf_results
         hf_idx = state.hf_idx
+        hf_scroll_y = state.hf_scroll_y
         check_input = state.check_input
         check_report = state.check_report
         check_file_idx = state.check_file_idx
+        check_scroll_y = state.check_scroll_y
         default_persona = state.default_persona
         soul_md = state.soul_md
         wiki_input = state.wiki_input
+        wiki_scroll_y = state.wiki_scroll_y
         term_cols = state.term_cols
         term_rows = state.term_rows
         session_seq = session_seq + 10u64
 
         if state.delete_session_id is .Some(del_id) {
             let deleted = delete_session(dir, del_id)
+            if deleted && chat_session_id == del_id {
+                chat_session_id = ""
+            }
             saved_sessions = load_sessions(dir)
             if history_idx >= saved_sessions.len() && saved_sessions.len() > 0u64 {
                 history_idx = saved_sessions.len() - 1u64
@@ -2339,28 +2747,66 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         }
 
         if state.install_hf_repo is .Some(hf_repo) {
-            let tag = if state.install_hf_quant.is_empty() {
-                "hf.co/$hf_repo"
+            let clean_repo = sanitize_hf_repo(hf_repo)
+            let clean_quant = sanitize_hf_tag(state.install_hf_quant)
+            let tag = if clean_quant.is_empty() {
+                "hf.co/$clean_repo"
             } else {
-                "hf.co/$hf_repo:${state.install_hf_quant}"
+                "hf.co/$clean_repo:$clean_quant"
             }
-            say("Dhampir - Installing $tag via Ollama")
-            say("")
-            if ensure_ollama_running() {
-                match pull_via_ollama_api_with_msg(tag) {
-                    .Some((true, _)) => {
+            match preferred_backend(bs) {
+                .Some(Backend.Ollama) => {
+                    say("Dhampir - Installing $tag via Ollama")
+                    say("")
+                    if ensure_ollama_running() {
+                        match pull_via_ollama_api_with_msg(tag) {
+                            .Some((true, _)) => {
+                                installed_tags = detect_installed_models()
+                                status_msg = "Installed $tag!"
+                            },
+                            .Some((false, err)) => {
+                                status_msg = humanize_install_error(err)
+                            },
+                            .None => {
+                                status_msg = "Could not reach Ollama's live progress API."
+                            },
+                        }
+                    } else {
+                        status_msg = "Install Ollama first, then try again."
+                    }
+                },
+                .Some(Backend.LmStudio) => {
+                    say("Dhampir - Installing $clean_repo via LM Studio")
+                    say("")
+                    let tmp_model = ModelSpec {
+                        id: clean_repo.clone(),
+                        name: clean_repo.clone(),
+                        creator: "Hugging Face Hub",
+                        origin_country: "Community",
+                        category: Category.General,
+                        params_label: "",
+                        download_gb_x10: 0u64,
+                        context_k: 0u64,
+                        min_vram_mb: 0u64,
+                        min_ram_mb: 0u64,
+                        summary: "",
+                        best_for: "",
+                        tradeoff: "",
+                        ollama_tag: tag,
+                        lmstudio_id: clean_repo.clone(),
+                        huggingface_id: clean_repo.clone(),
+                    }
+                    let (ok, err) = run_install_with_msg(Backend.LmStudio, tmp_model)
+                    if ok {
                         installed_tags = detect_installed_models()
-                        status_msg = "Installed $tag!"
-                    },
-                    .Some((false, err)) => {
+                        status_msg = "Installed $clean_repo via LM Studio!"
+                    } else {
                         status_msg = humanize_install_error(err)
-                    },
-                    .None => {
-                        status_msg = "Could not reach Ollama's live progress API."
-                    },
-                }
-            } else {
-                status_msg = "Install Ollama first, then try again."
+                    }
+                },
+                .None => {
+                    status_msg = "Install Ollama or LM Studio first, then press r."
+                },
             }
             screen = TuiScreen.CheckRun
             continue
@@ -2373,7 +2819,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                         say("Dhampir - Installing ${m.name} via ${backend_name(b)}")
                         say("Command: ${format_install_command(b, m)}")
                         say("")
-                        let ok = run_install(b, m)
+                        let (ok, err) = run_install_with_msg(b, m)
                         if ok {
                             installed_tags = detect_installed_models()
                             if !installed_tags.contains(m.ollama_tag) {
@@ -2383,15 +2829,12 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             chat_session_id = ""
                             chat_persona = default_persona.clone()
                             chat_history = std.Vec.new<ChatMessage>()
-                            chat_history.push(ChatMessage {
-                                role: "assistant",
-                                content: "${m.name} is installed and ready! Ask me anything below.",
-                            })
+                            chat_scroll_y = 0u32
                             screen = TuiScreen.Chat
-                            status_msg = "Installed ${m.name}!"
+                            status_msg = "Installed ${m.name}! Ask anything below."
                             continue
                         } else {
-                            status_msg = "Install did not complete. Check your connection."
+                            status_msg = humanize_install_error(err)
                             screen = TuiScreen.Browse
                             continue
                         }

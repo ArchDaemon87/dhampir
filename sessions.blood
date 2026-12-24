@@ -10,6 +10,26 @@ pub struct ChatSession {
     persona: str = "",
 }
 
+pub fn clone_chat_history(hist: std.Vec<ChatMessage>) -> std.Vec<ChatMessage> {
+    let out = std.Vec.new<ChatMessage>()
+    for msg in hist {
+        out.push(ChatMessage {
+            role: msg.role.clone(),
+            content: msg.content.clone(),
+        })
+    }
+    out
+}
+
+pub fn current_unix_secs() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0i64 {
+        0u64
+    } else {
+        (ns / 1000000000i64).to_u64()
+    }
+}
+
 pub fn clone_session(s: ChatSession) -> ChatSession {
     ChatSession {
         id: s.id.clone(),
@@ -22,13 +42,21 @@ pub fn clone_session(s: ChatSession) -> ChatSession {
 }
 
 pub fn is_safe_session_id(id: str) -> bool {
-    if id.is_empty() || id.contains("/") || id.contains("\\") || id.contains("..") {
+    let n = id.len()
+    if n == 0u64 || n > 128u64 {
+        return false
+    }
+    if id.byte(0u64) == 46u8 || id.contains("..") {
         return false
     }
     let i: u64 = 0u64
-    let n = id.len()
     while i < n {
-        if id.byte(i) == 0u8 {
+        let b = id.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8
+        if !ok {
             return false
         }
         i = i + 1u64
@@ -36,16 +64,39 @@ pub fn is_safe_session_id(id: str) -> bool {
     true
 }
 
+fn collapse_spaces(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let prev_sp = false
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        let is_sp = b == 32u8 || b == 13u8 || b == 10u8 || b == 9u8
+        if is_sp {
+            if !prev_sp {
+                out.push_byte(32u8)
+                prev_sp = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_sp = false
+        }
+        i = i + 1u64
+    }
+    let raw = try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+    raw.trim()
+}
+
 pub fn make_session_title(messages: std.Vec<ChatMessage>, fallback_model: str) -> str {
     for msg in messages {
         if msg.role == "user" {
-            let clean = msg.content.replace("\r", " ").replace("\n", " ").replace("\t", " ").trim()
+            let clean = collapse_spaces(msg.content)
             if !clean.is_empty() {
                 if clean.len() <= 42u64 {
                     return clean
                 }
                 let cut = clean.floor_char_boundary(39u64)
-                let prefix = clean[0u64..cut].clone()
+                let prefix = clean[0u64..cut].trim()
                 return "$prefix..."
             }
         }
@@ -54,27 +105,29 @@ pub fn make_session_title(messages: std.Vec<ChatMessage>, fallback_model: str) -
 }
 
 pub fn make_session_id(ts: u64, seq: u64, model_id: str) -> str {
-    let safe = model_id
-        .replace("..", "_")
-        .replace("/", "_")
-        .replace("\\", "_")
-        .replace(":", "_")
-        .replace(" ", "_")
-    "$ts-$seq-$safe"
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = model_id.len()
+    while i < n && out.len() < 80u64 {
+        let b = model_id.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8
+        if ok {
+            out.push_byte(b)
+        } else {
+            out.push_byte(95u8)
+        }
+        i = i + 1u64
+    }
+    let safe = try { out.to_str()? } catch { std.Malformed { .. } => "model" }
+    let label = if safe.is_empty() { "model" } else { safe }
+    "$ts-$seq-$label"
 }
 
 pub fn chats_dir() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
-        if !xdg.is_empty() {
-            return "$xdg/dhampir/chats"
-        }
-    }
-    if std.sys.Env.var("HOME") is .Some(home) {
-        if !home.is_empty() {
-            return "$home/.local/share/dhampir/chats"
-        }
-    }
-    ".dhampir-chats"
+    "${dhampir_data_dir()}/chats"
 }
 
 pub fn save_session(dir: str, s: ChatSession) -> bool needs { std.sys.Fs } {
@@ -85,7 +138,7 @@ pub fn save_session(dir: str, s: ChatSession) -> bool needs { std.sys.Fs } {
     let path = "$dir/${s.id}.json"
     let encoded = std.json.encode(s)
     try {
-        std.sys.write_text(path, encoded)?
+        std.sys.Fs.write_atomic(path, encoded)?
         true
     } catch {
         std.sys.IoError { .. } => false,
@@ -96,7 +149,11 @@ pub fn load_sessions(dir: str) -> std.Vec<ChatSession> needs { std.sys.Fs } {
     let out = std.Vec.new<ChatSession>()
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
     for entry in entries {
-        if !entry.name.ends_with(".json") {
+        if !entry.name.ends_with(".json") || entry.name.len() <= 5u64 {
+            continue
+        }
+        let stem = entry.name[0u64..entry.name.len() - 5u64].clone()
+        if !is_safe_session_id(stem) {
             continue
         }
         let path = "$dir/${entry.name}"
@@ -106,7 +163,9 @@ pub fn load_sessions(dir: str) -> std.Vec<ChatSession> needs { std.sys.Fs } {
         }
         let decoded: std.Option<ChatSession> = try { .Some(std.json.decode<ChatSession>(raw)?) } catch { std.json.Bad { .. } => .None }
         if decoded is .Some(sess) {
-            out.push(sess)
+            if is_safe_session_id(sess.id) && sess.id == stem {
+                out.push(sess)
+            }
         }
     }
     // Stable insertion sort: newest first (descending updated_at), then id descending.

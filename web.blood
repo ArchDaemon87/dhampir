@@ -154,25 +154,79 @@ fn asset_content_type(file: str) -> std.Option<str> {
     }
 }
 
-fn serve_asset(file: str) -> http.Response needs { std.sys.Fs } {
+fn resolve_asset_bytes(file: str) -> std.Option<std.Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
+    let p1 = "assets/$file"
+    let r1: std.Option<std.Vec<u8>> = try { .Some(std.sys.Fs.read(p1)?) } catch { std.sys.IoError { .. } => .None }
+    if r1 is .Some(b) {
+        return .Some(b)
+    }
+    let p2 = "${dhampir_data_dir()}/assets/$file"
+    let r2: std.Option<std.Vec<u8>> = try { .Some(std.sys.Fs.read(p2)?) } catch { std.sys.IoError { .. } => .None }
+    if r2 is .Some(b) {
+        return .Some(b)
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            let p3 = "$home/Work/dhampir/assets/$file"
+            let r3: std.Option<std.Vec<u8>> = try { .Some(std.sys.Fs.read(p3)?) } catch { std.sys.IoError { .. } => .None }
+            if r3 is .Some(b) {
+                return .Some(b)
+            }
+        }
+    }
+    .None
+}
+
+fn serve_asset(file: str) -> http.Response needs { std.sys.Fs, std.sys.Env } {
     let ct = match asset_content_type(file) {
         .Some(t) => t,
         .None => return http.Response.status_json(404u16),
     }
-    let path = "assets/$file"
-    let bytes = try { std.sys.Fs.read(path)? } catch {
-        std.sys.IoError { .. } => return http.Response.status_json(404u16),
+    let bytes = match resolve_asset_bytes(file) {
+        .Some(b) => b,
+        .None => return http.Response.status_json(404u16),
     }
     http.Response.bytes(200u16, move bytes).with_content_type(ct)
 }
 
-fn query_param_value(raw_query: str, name: str) -> str {
+pub fn percent_decode_query(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 43u8 { // '+'
+            out.push_byte(32u8)
+            i = i + 1u64
+        } else if b == 37u8 && i + 2u64 < n { // '%XX'
+            let hi = hex_val(s.byte(i + 1u64))
+            let lo = hex_val(s.byte(i + 2u64))
+            match (hi, lo) {
+                (.Some(h), .Some(l)) => {
+                    let byte_val = ((h << 4u64) | l).to_u8()
+                    out.push_byte(byte_val)
+                    i = i + 3u64
+                },
+                _ => {
+                    out.push_byte(b)
+                    i = i + 1u64
+                },
+            }
+        } else {
+            out.push_byte(b)
+            i = i + 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn query_param_value(raw_query: str, name: str) -> str {
     let parts = raw_query.split("&")
     let prefix = "$name="
     for part in parts {
         if part.starts_with(prefix) {
             let val: str = part[prefix.len()..part.len()].clone()
-            return val.replace("+", " ")
+            return percent_decode_query(val)
         }
     }
     ""
@@ -182,7 +236,7 @@ fn handle_hf_search(raw_query: str) -> http.Response needs { std.sys.Process } {
     let q = query_param_value(raw_query, "q")
     match hf_fetch_search_raw(q) {
         .Some(body) => http.Response.text(200u16, body).with_content_type("application/json"),
-        .None => http.Response.text(200u16, "[]").with_content_type("application/json"),
+        .None => http.Response.error_json(502u16, "hf_unreachable", "Could not reach Hugging Face Hub. Check your internet connection and try again."),
     }
 }
 
@@ -224,6 +278,54 @@ pub struct WebPersonaSaveResp {
     soul_md: str,
 }
 
+fn is_allowed_local_origin(origin: str) -> bool {
+    let lo = to_ascii_lower(origin.trim())
+    lo.is_empty()
+        || lo == "http://127.0.0.1"
+        || lo.starts_with("http://127.0.0.1:")
+        || lo == "http://localhost"
+        || lo.starts_with("http://localhost:")
+}
+
+fn check_post_csrf(req: http.Request) -> std.Option<http.Response> {
+    if req.header("origin") is .Some(origin) {
+        if !is_allowed_local_origin(origin) {
+            return .Some(http.Response.error_json(403u16, "forbidden_origin", "Cross-origin requests are not allowed."))
+        }
+    }
+    match req.header("content-type") {
+        .Some(ct) => {
+            if !to_ascii_lower(ct.trim()).starts_with("application/json") {
+                return .Some(http.Response.error_json(415u16, "unsupported_media_type", "Expected Content-Type: application/json."))
+            }
+        },
+        .None => {
+            return .Some(http.Response.error_json(415u16, "unsupported_media_type", "Expected Content-Type: application/json."))
+        },
+    }
+    .None
+}
+
+fn is_safe_ollama_tag(tag: str) -> bool {
+    let s = tag.trim()
+    if s.is_empty() || s.len() > 200u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8 || b == 47u8 || b == 58u8
+        if !ok {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
 pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(http.Method.Get, "/", 1u32)?
@@ -255,35 +357,57 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             return http.Response.json(200u16, build_web_state())
         }
         if rid == 4u32 {
+            if check_post_csrf(req) is .Some(deny) { return deny }
             let body = try { req.json<WebChatReq>()? } catch {
                 http.Answered { answer } => return answer,
             }
-            let m = match find_model(body.model_id) {
-                .Some(found) => found,
-                .None => return http.Response.error_json(404u16, "not_found", "Model not found."),
+            if body.messages.is_empty() {
+                return http.Response.error_json(400u16, "empty_messages", "Send at least one message.")
+            }
+            let clean_msgs = std.Vec.new<ChatMessage>()
+            for msg in body.messages {
+                if msg.role == "user" || msg.role == "assistant" {
+                    clean_msgs.push(ChatMessage { role: msg.role.clone(), content: msg.content.clone() })
+                }
+            }
+            if clean_msgs.is_empty() {
+                return http.Response.error_json(400u16, "invalid_messages", "Messages must have user or assistant roles.")
+            }
+            let (model_id, ollama_tag) = match find_model(body.model_id) {
+                .Some(found) => (found.id, found.ollama_tag),
+                .None => {
+                    let raw_id = body.model_id.trim()
+                    if is_safe_ollama_tag(raw_id) {
+                        (raw_id.clone(), raw_id)
+                    } else {
+                        return http.Response.error_json(404u16, "not_found", "Model not found.")
+                    }
+                },
             }
             let data_dir = dhampir_data_dir()
-            let chosen_persona = if !body.persona.trim().is_empty() && find_persona_preset(body.persona).is_some() {
-                body.persona.trim()
-            } else {
-                load_active_persona(data_dir)
+            let chosen_persona = match find_persona_preset(body.persona) {
+                .Some(p) => p.id,
+                .None => load_active_persona(data_dir),
             }
             let soul = load_soul_md(data_dir)
             let sys_prompt = build_system_prompt(chosen_persona, soul)
-            let messages_with_sys = apply_system_prompt(body.messages, sys_prompt)
-            let reply = ollama_chat_reply(m.ollama_tag, messages_with_sys)
-            let ts = std.sys.Clock.now()
-            let sid = if body.session_id.is_empty() {
-                make_session_id(ts, body.messages.len(), m.id)
-            } else {
-                body.session_id.clone()
+            let messages_with_sys = apply_system_prompt(clean_msgs, sys_prompt)
+            let (ok, reply) = ollama_chat_reply_result(ollama_tag, messages_with_sys)
+            if !ok {
+                return http.Response.error_json(502u16, "ollama_error", reply)
             }
-            let full = clone_chat_history(body.messages)
+            let ts = current_unix_secs()
+            let sid = if is_safe_session_id(body.session_id) {
+                body.session_id.clone()
+            } else {
+                make_session_id(ts, clean_msgs.len(), model_id)
+            }
+            let full = clone_chat_history(clean_msgs)
             full.push(ChatMessage { role: "assistant", content: reply.clone() })
             let sess = ChatSession {
                 id: sid.clone(),
-                model_id: m.id.clone(),
-                title: make_session_title(full, m.id),
+                model_id: model_id.clone(),
+                title: make_session_title(full, model_id),
                 updated_at: ts,
                 messages: full,
                 persona: chosen_persona,
@@ -299,6 +423,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             })
         }
         if rid == 5u32 {
+            if check_post_csrf(req) is .Some(deny) { return deny }
             let body = try { req.json<WebInstallReq>()? } catch {
                 http.Answered { answer } => return answer,
             }
@@ -311,15 +436,24 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 .Some(b) => b,
                 .None => return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install Ollama or LM Studio first." }),
             }
-            let ok = run_install(backend, m)
+            let (ok, err_msg) = run_install_with_msg(backend, m)
             if ok {
                 return http.Response.json(200u16, WebInstallResp { ok: true, error: "" })
             }
-            return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install did not finish. Check Ollama/LM Studio and your connection." })
+            let err_out = if err_msg.is_empty() {
+                "Install did not finish. Check Ollama/LM Studio and your connection."
+            } else {
+                err_msg
+            }
+            return http.Response.json(200u16, WebInstallResp { ok: false, error: err_out })
         }
         if rid == 6u32 {
+            if check_post_csrf(req) is .Some(deny) { return deny }
             let body = try { req.json<WebDeleteReq>()? } catch {
                 http.Answered { answer } => return answer,
+            }
+            if !is_safe_session_id(body.id) {
+                return http.Response.error_json(400u16, "bad_session_id", "Invalid session ID.")
             }
             let dir = chats_dir()
             let ok = delete_session(dir, body.id)
@@ -339,6 +473,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             return handle_hf_info(q)
         }
         if rid == 9u32 {
+            if check_post_csrf(req) is .Some(deny) { return deny }
             let body = try { req.json<WebInstallHfReq>()? } catch {
                 http.Answered { answer } => return answer,
             }
@@ -376,7 +511,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 .None => return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install Ollama or LM Studio first." }),
             }
             if backend == Backend.Ollama {
-                if !ensure_ollama_running() {
+                if !ensure_ollama_running_quiet() {
                     return http.Response.json(200u16, WebInstallResp { ok: false, error: "Could not start Ollama automatically." })
                 }
                 match pull_via_ollama_api_with_msg(tmp_model.ollama_tag) {
@@ -388,11 +523,14 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                     .None => return http.Response.json(200u16, WebInstallResp { ok: false, error: "Could not reach Ollama's API." }),
                 }
             }
-            let ok = run_install(backend, tmp_model)
+            let (ok, err_msg) = run_install_with_msg(backend, tmp_model)
             if ok {
                 return http.Response.json(200u16, WebInstallResp { ok: true, error: "" })
             }
-            return http.Response.json(200u16, WebInstallResp { ok: false, error: "Install did not finish. Check LM Studio and your connection." })
+            return http.Response.json(200u16, WebInstallResp {
+                ok: false,
+                error: if err_msg.is_empty() { "Install did not finish. Check LM Studio and your connection." } else { err_msg },
+            })
         }
         if rid == 10u32 {
             let data_dir = dhampir_data_dir()
@@ -403,13 +541,18 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             })
         }
         if rid == 11u32 {
+            if check_post_csrf(req) is .Some(deny) { return deny }
             let body = try { req.json<WebPersonaSaveReq>()? } catch {
                 http.Answered { answer } => return answer,
+            }
+            if find_persona_preset(body.active_preset).is_none() {
+                return http.Response.error_json(400u16, "bad_preset", "Unknown personality preset.")
             }
             let data_dir = dhampir_data_dir()
             let ok1 = save_active_persona(data_dir, body.active_preset)
             let ok2 = save_soul_md(data_dir, body.soul_md)
-            return http.Response.json(200u16, WebPersonaSaveResp {
+            let status: u16 = if ok1 && ok2 { 200u16 } else { 500u16 }
+            return http.Response.json(status, WebPersonaSaveResp {
                 ok: ok1 && ok2,
                 active_preset: load_active_persona(data_dir),
                 soul_md: load_soul_md(data_dir),
@@ -425,7 +568,9 @@ fn try_open_browser(url: str) -> bool needs { std.sys.Process } {
     }
     let args = std.Vec.new<str>()
     args.push("-c")
-    args.push("sleep 0.4 && xdg-open '$url' >/dev/null 2>&1 &")
+    args.push("sleep 0.4 && xdg-open \"$1\" >/dev/null 2>&1 &")
+    args.push("_")
+    args.push(url.clone())
     let cmd = std.sys.Command {
         program: "sh",
         args: move args,

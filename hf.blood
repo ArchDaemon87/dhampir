@@ -86,7 +86,7 @@ pub fn sanitize_hf_query(q: str) -> str {
             || b == 45u8 || b == 95u8 || b == 46u8
         if ok {
             out.push_byte(b)
-        } else if b == 32u8 {
+        } else if b == 32u8 || b == 47u8 {
             out.push_str("%20")
         }
         i = i + 1u64
@@ -114,11 +114,18 @@ pub fn sanitize_hf_repo(raw: str) -> str {
                 }
             }
             out.push_byte(b)
+        } else {
+            // Reject whitespace / unexpected characters instead of concatenating them
+            return ""
         }
         i = i + 1u64
     }
     let clean = try { out.to_str()? } catch { std.Malformed { .. } => "" }
     if clean.contains("..") || !clean.contains("/") || clean.starts_with("/") || clean.ends_with("/") {
+        return ""
+    }
+    let parts = clean.split("/")
+    if parts.len() != 2u64 || parts[0].is_empty() || parts[1].is_empty() || parts[0] == "." || parts[1] == "." {
         ""
     } else {
         clean
@@ -160,18 +167,22 @@ pub fn extract_hf_repo_from_input(raw: str) -> str {
             }
         },
     }
-    // Strip query/fragment or :quant suffix
-    let cut = tail.len()
+    let mut_tail = tail
+    if to_ascii_lower(mut_tail).starts_with("models/") {
+        mut_tail = mut_tail[7u64..mut_tail.len()].clone()
+    }
+    // Strip query/fragment, :quant suffix, or trailing whitespace
+    let cut = mut_tail.len()
     let i: u64 = 0u64
     while i < cut {
-        let b = tail.byte(i)
-        if b == 63u8 || b == 35u8 || b == 58u8 { // '?', '#', ':'
+        let b = mut_tail.byte(i)
+        if b == 63u8 || b == 35u8 || b == 58u8 || b <= 32u8 { // '?', '#', ':', whitespace
             cut = i
             break
         }
         i = i + 1u64
     }
-    sanitize_hf_repo(tail[0u64..cut].clone())
+    sanitize_hf_repo(mut_tail[0u64..cut].clone())
 }
 
 fn is_ascii_digit(b: u8) -> bool {
@@ -194,12 +205,18 @@ fn is_param_size_tok(lo: str) -> bool {
         return false
     }
     let saw_digit = false
+    let dots: u64 = 0u64
     let i: u64 = 0u64
     while i < n - 1u64 {
         let b = lo.byte(i)
         if is_ascii_digit(b) {
             saw_digit = true
-        } else if b != 46u8 { // '.'
+        } else if b == 46u8 { // '.'
+            dots = dots + 1u64
+            if dots > 1u64 || i == 0u64 || i + 1u64 >= n - 1u64 {
+                return false
+            }
+        } else {
             return false
         }
         i = i + 1u64
@@ -230,16 +247,22 @@ fn is_quant_tok(lo: str) -> bool {
 }
 
 fn is_version_tok(lo: str) -> bool {
-    if lo.is_empty() || lo.len() > 4u64 { return false }
+    if lo.is_empty() || lo.len() > 5u64 { return false }
     let start: u64 = if lo.byte(0u64) == 118u8 { 1u64 } else { 0u64 } // optional 'v'
     if start >= lo.len() { return false }
     let saw_digit = false
+    let dots: u64 = 0u64
     let i = start
     while i < lo.len() {
         let b = lo.byte(i)
         if is_ascii_digit(b) {
             saw_digit = true
-        } else if b != 46u8 {
+        } else if b == 46u8 {
+            dots = dots + 1u64
+            if dots > 1u64 || i == start || i + 1u64 >= lo.len() {
+                return false
+            }
+        } else {
             return false
         }
         i = i + 1u64
@@ -247,8 +270,7 @@ fn is_version_tok(lo: str) -> bool {
     saw_digit
 }
 
-fn split_name_tokens(raw: str) -> std.Vec<str> {
-    // Only take the model name part after the last '/'
+fn model_name_tail(raw: str) -> str {
     let s = raw.trim()
     let last_slash: std.Option<u64> = .None
     let idx: u64 = 0u64
@@ -258,16 +280,28 @@ fn split_name_tokens(raw: str) -> std.Vec<str> {
         }
         idx = idx + 1u64
     }
-    let tail = match last_slash {
+    match last_slash {
         .Some(p) => s[p + 1u64..s.len()].clone(),
         .None => s.clone(),
     }
+}
+
+fn split_name_tokens(raw: str) -> std.Vec<str> {
+    // Only take the model name part after the last '/'
+    let tail = model_name_tail(raw)
     let out = std.Vec.new<str>()
     let cur = std.bytes.Bytes.new()
     let i: u64 = 0u64
-    while i < tail.len() {
+    let n = tail.len()
+    while i < n {
         let b = tail.byte(i)
-        let sep = b == 45u8 || b == 95u8 || b == 46u8 || b == 32u8 || b == 58u8 // - _ . space :
+        // Preserve '.' inside decimal numbers (e.g. 1.5B, 0.5B, V4.1, Qwen2.5)
+        let is_decimal_dot = b == 46u8
+            && i > 0u64
+            && i + 1u64 < n
+            && is_ascii_digit(tail.byte(i - 1u64))
+            && is_ascii_digit(tail.byte(i + 1u64))
+        let sep = b == 45u8 || b == 95u8 || (b == 46u8 && !is_decimal_dot) || b == 32u8 || b == 58u8
         if sep {
             if !cur.is_empty() {
                 let tok = try { cur.to_str()? } catch { std.Malformed { .. } => "" }
@@ -295,7 +329,7 @@ pub fn decode_model_name(raw: str) -> std.Vec<NameChip> {
             out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Google's open-weight model family (United States)." })
         } else if lo == "llama" {
             out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Meta's open-weight model family (United States)." })
-        } else if lo == "qwen" || lo.starts_with("qwen") {
+        } else if lo.starts_with("qwen") {
             out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Alibaba Cloud's Qwen family (China), great for coding & general tasks." })
         } else if lo == "mistral" || lo == "ministral" {
             out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Mistral AI's model family (France)." })
@@ -390,6 +424,9 @@ pub fn evaluate_hf_file_fit(hw: HardwareProfile, size_bytes: u64) -> (FitTier, s
     if !hw.unified_memory && vram > 0u64 && hw.ram_mb >= need_mb {
         return (FitTier.TightFit, "GPU + CPU split", "Bigger than your $v_str VRAM alone, so it will spill into your $r_str RAM. Usable, just slower.")
     }
+    if hw.unified_memory && hw.ram_mb >= need_mb {
+        return (FitTier.TightFit, "Unified Memory (tight)", "Leaves limited OS headroom in your $r_str unified memory. Close heavy apps for smoother use.")
+    }
     if vram == 0u64 && hw.ram_mb >= need_mb + 4096u64 {
         return (FitTier.GoodFit, "CPU / System RAM", "Fits comfortably in your $r_str RAM (~$gb_str file).")
     }
@@ -401,8 +438,8 @@ pub fn evaluate_hf_file_fit(hw: HardwareProfile, size_bytes: u64) -> (FitTier, s
 
 pub fn estimate_hf_name_fit(hw: HardwareProfile, repo_id: str) -> std.Option<(FitTier, str, u64)> {
     let tokens = split_name_tokens(repo_id)
-    let lo_repo = to_ascii_lower(repo_id)
-    let is_q3 = lo_repo.contains("iq3") || lo_repo.contains("q3")
+    let lo_tail = to_ascii_lower(model_name_tail(repo_id))
+    let is_q3 = lo_tail.contains("iq3") || lo_tail.contains("q3")
     for tok in tokens {
         let lo = to_ascii_lower(tok)
         if is_param_size_tok(lo) {
@@ -421,22 +458,23 @@ pub fn estimate_hf_name_fit(hw: HardwareProfile, repo_id: str) -> std.Option<(Fi
                     } else {
                         0u64
                     }
-                    w * 10u64 + f
+                    if w > 10000u64 { 0u64 } else { w * 10u64 + f }
                 },
                 .None => {
                     let w = try { std.num.parse_u64(num_s)? } catch {
                         std.Malformed { .. } => 0u64,
                         std.Overflow { .. } => 0u64,
                     }
-                    w * 10u64
+                    if w > 10000u64 { 0u64 } else { w * 10u64 }
                 },
             }
-            if tenths == 0u64 {
+            if tenths == 0u64 || tenths > 100000u64 {
                 continue
             }
-            // ~0.52 GB/B for Q3, ~0.68 GB/B for Q4
+            // ~0.52 GB/B for Q3, ~0.68 GB/B for Q4 (compute in MB first to prevent overflow)
             let mult: u64 = if is_q3 { 52u64 } else { 68u64 }
-            let est_bytes = (tenths * mult * 1073741824u64) / 1000u64
+            let est_mb = (tenths * mult * 1024u64) / 1000u64
+            let est_bytes = est_mb * 1048576u64
             let (tier, mode, _) = evaluate_hf_file_fit(hw, est_bytes)
             return .Some((tier, mode, est_bytes))
         }
@@ -497,93 +535,182 @@ pub fn hf_fetch_repo_raw(repo: str) -> std.Option<str> needs { std.sys.Process }
     if trimmed.starts_with("{") { .Some(trimmed) } else { .None }
 }
 
-pub fn parse_hf_search_json(raw: str) -> std.Vec<HfSearchItem> {
-    let out = std.Vec.new<HfSearchItem>()
-    let cursor: u64 = 0u64
+// Extracts each top-level `{...}` object inside a JSON array starting at or after `start`.
+// Tracks string escapes and nested braces so sibling objects never bleed fields into one another.
+fn extract_json_objects_in_array(raw: str, start: u64, max_items: u64) -> std.Vec<str> {
+    let out = std.Vec.new<str>()
     let n = raw.len()
-    while cursor < n && out.len() < 16u64 {
-        let id_pos = match find_json_value_start(raw, "id", cursor) {
-            .Some(p) => p,
-            .None => break,
+    let i = start
+    while i < n && raw.byte(i) != 91u8 { // '['
+        i = i + 1u64
+    }
+    if i >= n {
+        return out
+    }
+    i = i + 1u64 // past '['
+    let in_str = false
+    let esc = false
+    let brace_depth: u64 = 0u64
+    let bracket_depth: u64 = 1u64
+    let obj_start: u64 = 0u64
+    while i < n && out.len() < max_items {
+        let b = raw.byte(i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if b == 92u8 { // '\'
+                esc = true
+            } else if b == 34u8 { // '"'
+                in_str = false
+            }
+        } else {
+            if b == 34u8 {
+                in_str = true
+            } else if b == 91u8 { // '['
+                bracket_depth = bracket_depth + 1u64
+            } else if b == 93u8 { // ']'
+                if bracket_depth == 1u64 && brace_depth == 0u64 {
+                    break
+                }
+                if bracket_depth > 0u64 {
+                    bracket_depth = bracket_depth - 1u64
+                }
+            } else if b == 123u8 { // '{'
+                if brace_depth == 0u64 && bracket_depth == 1u64 {
+                    obj_start = i
+                }
+                brace_depth = brace_depth + 1u64
+            } else if b == 125u8 { // '}'
+                if brace_depth > 0u64 {
+                    brace_depth = brace_depth - 1u64
+                    if brace_depth == 0u64 && bracket_depth == 1u64 {
+                        out.push(raw[obj_start..i + 1u64].clone())
+                    }
+                }
+            }
         }
-        let id_val = match read_json_string_at(raw, id_pos) {
-            .Some(v) => v,
-            .None => {
-                cursor = id_pos + 1u64
-                continue
-            },
-        }
-        // Only keep real owner/repo IDs (skip internal _id hex strings)
-        if !id_val.contains("/") {
-            cursor = id_pos + 1u64
-            continue
-        }
-        // Bound window up to the next `"_id"` or `"id"` so downloads/likes never bleed from the next item
-        let next_uid: u64 = match find_json_value_start(raw, "_id", id_pos + 1u64) {
-            .Some(np) => np,
-            .None => n,
-        }
-        let next_id: u64 = match find_json_value_start(raw, "id", id_pos + 1u64) {
-            .Some(np) => np,
-            .None => n,
-        }
-        let win_end = if next_uid < next_id { next_uid } else { next_id }
-        let win = raw[id_pos..win_end].clone()
-        let downloads = json_u64_field(win, "downloads")
-        let likes = json_u64_field(win, "likes")
-        out.push(HfSearchItem { id: id_val, downloads, likes })
-        cursor = id_pos + 1u64
+        i = i + 1u64
     }
     out
 }
 
+pub fn parse_hf_search_json(raw: str) -> std.Vec<HfSearchItem> {
+    let out = std.Vec.new<HfSearchItem>()
+    let objs = extract_json_objects_in_array(raw, 0u64, 16u64)
+    for obj in objs {
+        let id_val = json_str_field(obj, "id")
+        if id_val.contains("/") {
+            let downloads = json_u64_field(obj, "downloads")
+            let likes = json_u64_field(obj, "likes")
+            out.push(HfSearchItem { id: id_val, downloads, likes })
+        }
+    }
+    out
+}
+
+// Byte-safe suffix matcher for `-NNNNN-of-NNNNN.gguf` (20 ASCII bytes).
 fn parse_shard_info(filename: str) -> (u64, u64) {
     let lo = to_ascii_lower(filename)
-    if !lo.ends_with(".gguf") || lo.len() < 20u64 {
+    let n = lo.len()
+    if !lo.ends_with(".gguf") || n < 20u64 {
         return (0u64, 0u64)
     }
-    let of_pos: std.Option<u64> = try { .Some(lo.find("-of-")?) } catch { std.NotFound { .. } => .None }
-    match of_pos {
-        .Some(pos) => {
-            if pos < 6u64 || pos + 9u64 > lo.len() {
-                return (0u64, 0u64)
-            }
-            let left = lo[pos - 5u64..pos].clone()
-            let right = lo[pos + 4u64..pos + 9u64].clone()
-            if is_all_digits(left) && is_all_digits(right) {
-                let a = try { std.num.parse_u64(left)? } catch {
-                    std.Malformed { .. } => 0u64,
-                    std.Overflow { .. } => 0u64,
-                }
-                let b = try { std.num.parse_u64(right)? } catch {
-                    std.Malformed { .. } => 0u64,
-                    std.Overflow { .. } => 0u64,
-                }
-                return (a, b)
-            }
-            (0u64, 0u64)
-        },
-        .None => (0u64, 0u64),
+    let base_idx = n - 20u64
+    // Expect: '-' [5 digits] "-of-" [5 digits] ".gguf"
+    if lo.byte(base_idx) != 45u8
+        || lo.byte(base_idx + 6u64) != 45u8
+        || lo.byte(base_idx + 7u64) != 111u8
+        || lo.byte(base_idx + 8u64) != 102u8
+        || lo.byte(base_idx + 9u64) != 45u8 {
+        return (0u64, 0u64)
+    }
+    let a: u64 = 0u64
+    let b: u64 = 0u64
+    let k: u64 = 0u64
+    while k < 5u64 {
+        let da = lo.byte(base_idx + 1u64 + k)
+        let db = lo.byte(base_idx + 10u64 + k)
+        if !is_ascii_digit(da) || !is_ascii_digit(db) {
+            return (0u64, 0u64)
+        }
+        a = a * 10u64 + (da - 48u8).to_u64()
+        b = b * 10u64 + (db - 48u8).to_u64()
+        k = k + 1u64
+    }
+    if b == 0u64 { (0u64, 0u64) } else { (a, b) }
+}
+
+fn shard_group_prefix(filename: str) -> str {
+    let (idx, tot) = parse_shard_info(filename)
+    if tot == 0u64 || idx == 0u64 || filename.len() < 20u64 {
+        filename.clone()
+    } else {
+        to_ascii_lower(filename[0u64..filename.len() - 20u64].clone())
     }
 }
 
-pub fn extract_quant_from_filename(filename: str) -> str {
-    let base = if to_ascii_lower(filename).ends_with(".gguf") {
-        filename[0u64..filename.len() - 5u64].clone()
-    } else {
-        filename.clone()
+fn is_valid_quant_part(lo: str) -> bool {
+    if lo == "bf16" || lo == "f16" || lo == "f32" || lo == "mxfp4" {
+        return true
     }
-    let parts = base.split("-")
-    // Look from right to left for a quant-like token (Q4_K_M, IQ4_XS, BF16, F16, Q8_0, etc.)
+    // q[0-8] optionally followed by _[a-z0-9_]+
+    if lo.len() >= 2u64 && lo.byte(0u64) == 113u8 && lo.byte(1u64) >= 48u8 && lo.byte(1u64) <= 56u8 {
+        if lo.len() == 2u64 || lo.byte(2u64) == 95u8 {
+            return true
+        }
+    }
+    // iq[1-4]_[a-z0-9_]+
+    if lo.len() >= 4u64 && lo.byte(0u64) == 105u8 && lo.byte(1u64) == 113u8
+        && lo.byte(2u64) >= 49u8 && lo.byte(2u64) <= 52u8 && lo.byte(3u64) == 95u8 {
+        return true
+    }
+    // tq[1-2]_0
+    if lo.len() >= 4u64 && lo.byte(0u64) == 116u8 && lo.byte(1u64) == 113u8
+        && (lo.byte(2u64) == 49u8 || lo.byte(2u64) == 50u8) && lo.byte(3u64) == 95u8 {
+        return true
+    }
+    false
+}
+
+pub fn extract_quant_from_filename(filename: str) -> str {
+    // Strip directory prefix first so subdir names never leak into tags
+    let fname = model_name_tail(filename)
+    let base = if to_ascii_lower(fname).ends_with(".gguf") {
+        fname[0u64..fname.len() - 5u64].clone()
+    } else {
+        fname.clone()
+    }
+    // Split on '-' and '.' so both `model-Q4_K_M.gguf` and `model.Q4_K_M.gguf` work
+    let parts = std.Vec.new<str>()
+    let cur = std.bytes.Bytes.new()
+    let idx: u64 = 0u64
+    while idx < base.len() {
+        let b = base.byte(idx)
+        if b == 45u8 || b == 46u8 {
+            if !cur.is_empty() {
+                let tok = try { cur.to_str()? } catch { std.Malformed { .. } => "" }
+                if !tok.is_empty() { parts.push(tok) }
+                cur.clear()
+            }
+        } else {
+            cur.push_byte(b)
+        }
+        idx = idx + 1u64
+    }
+    if !cur.is_empty() {
+        let tok = try { cur.to_str()? } catch { std.Malformed { .. } => "" }
+        if !tok.is_empty() { parts.push(tok) }
+    }
     let i = parts.len()
     while i > 0u64 {
         i = i - 1u64
         let p = parts[i]
         let lo = to_ascii_lower(p)
-        if lo.starts_with("iq") || lo.starts_with("q") || lo == "bf16" || lo == "f16" || lo == "mxfp4" {
-            if lo.len() >= 2u64 && (is_ascii_digit(lo.byte(1u64)) || (lo.len() >= 3u64 && is_ascii_digit(lo.byte(2u64))) || lo == "bf16" || lo == "f16" || lo == "mxfp4") {
-                return p.clone()
+        if is_valid_quant_part(lo) {
+            if i > 0u64 && to_ascii_lower(parts[i - 1u64]) == "ud" {
+                return "${parts[i - 1u64]}-$p"
             }
+            return p.clone()
         }
     }
     ""
@@ -591,31 +718,24 @@ pub fn extract_quant_from_filename(filename: str) -> str {
 
 pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
     let out = std.Vec.new<HfFile>()
-    let cursor: u64 = 0u64
-    let n = raw.len()
-    while cursor < n {
-        let rpos = match find_json_value_start(raw, "rfilename", cursor) {
-            .Some(p) => p,
-            .None => break,
-        }
-        let fname = match read_json_string_at(raw, rpos) {
-            .Some(v) => v,
-            .None => {
-                cursor = rpos + 1u64
-                continue
-            },
-        }
-        let next_pos: u64 = match find_json_value_start(raw, "rfilename", rpos + 1u64) {
-            .Some(np) => np,
-            .None => n,
-        }
+    let sib_start = match find_json_value_start(raw, "siblings", 0u64) {
+        .Some(p) => p,
+        .None => return out,
+    }
+    let objs = extract_json_objects_in_array(raw, sib_start, 256u64)
+    for obj in objs {
+        let fname = json_str_field(obj, "rfilename")
         let lo = to_ascii_lower(fname)
         if lo.ends_with(".gguf") {
-            let win = raw[rpos..next_pos].clone()
-            let size_bytes = json_u64_field(win, "size")
-            if size_bytes > 100000000u64 {
-                let is_vision = lo.contains("mmproj")
-                let is_draft = lo.starts_with("dspark-") || lo.contains("-draft-") || lo.contains("_draft_")
+            let size_bytes = json_u64_field(obj, "size")
+            if size_bytes > 50000000u64 {
+                let base_lo = to_ascii_lower(model_name_tail(fname))
+                let is_vision = base_lo.contains("mmproj")
+                let is_draft = base_lo.starts_with("dspark-")
+                    || base_lo.contains("-draft-")
+                    || base_lo.contains("_draft_")
+                    || base_lo.contains("-draft.")
+                    || base_lo.contains("_draft.")
                 let (s_idx, s_tot) = parse_shard_info(fname)
                 let quant = extract_quant_from_filename(fname)
                 out.push(HfFile {
@@ -629,7 +749,6 @@ pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
                 })
             }
         }
-        cursor = rpos + 1u64
     }
     // Stable insertion sort ascending by size_bytes
     let count = out.len()
@@ -655,17 +774,8 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
     // Pick preferred standalone model file (Q4_K_M / IQ4_XS / Q4_K_S, else smallest standalone)
     let pref_size: u64 = 0u64
     let saw_standalone = false
-    let shard_sum: u64 = 0u64
-    let shard_cnt: u64 = 0u64
-    let shard_total: u64 = 0u64
     for f in files {
-        if f.is_vision || f.is_draft {
-            continue
-        }
-        if f.shard_total > 0u64 {
-            shard_sum = shard_sum + f.size_bytes
-            shard_cnt = shard_cnt + 1u64
-            if shard_total == 0u64 { shard_total = f.shard_total }
+        if f.is_vision || f.is_draft || f.shard_total > 0u64 {
             continue
         }
         let lo = to_ascii_lower(f.filename)
@@ -679,14 +789,44 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
         }
     }
 
+    // Group sharded files by prefix so multiple quantizations aren't averaged together.
+    let best_shard_combined: u64 = 0u64
+    let best_shard_total: u64 = 0u64
+    if !saw_standalone {
+        let seen_prefixes = std.Vec.new<str>()
+        for f in files {
+            if f.is_vision || f.is_draft || f.shard_total == 0u64 {
+                continue
+            }
+            let pref = shard_group_prefix(f.filename)
+            if seen_prefixes.contains(pref) {
+                continue
+            }
+            seen_prefixes.push(pref.clone())
+            let g_sum: u64 = 0u64
+            let g_cnt: u64 = 0u64
+            let g_tot = f.shard_total
+            for f2 in files {
+                if f2.shard_total > 0u64 && shard_group_prefix(f2.filename) == pref {
+                    g_sum = g_sum + f2.size_bytes
+                    g_cnt = g_cnt + 1u64
+                }
+            }
+            let est_comb = if g_cnt >= g_tot { g_sum } else if g_cnt > 0u64 { (g_sum / g_cnt) * g_tot } else { 0u64 }
+            if est_comb > 0u64 && (best_shard_combined == 0u64 || est_comb < best_shard_combined) {
+                best_shard_combined = est_comb
+                best_shard_total = g_tot
+            }
+        }
+    }
+
     let (tier, reason) = if saw_standalone {
         let (t, _, r) = evaluate_hf_file_fit(hw, pref_size)
         (t, r)
-    } else if shard_cnt > 0u64 {
-        let est_combined = (shard_sum / shard_cnt) * shard_total
-        let (t, _, r) = evaluate_hf_file_fit(hw, est_combined)
-        let comb_str = format_bytes_gb(est_combined)
-        (t, "This model is split into $shard_total large shard files (~$comb_str combined). $r")
+    } else if best_shard_combined > 0u64 {
+        let (t, _, r) = evaluate_hf_file_fit(hw, best_shard_combined)
+        let comb_str = format_bytes_gb(best_shard_combined)
+        (t, "This model is split into $best_shard_total large shard files (~$comb_str combined). $r")
     } else {
         match estimate_hf_name_fit(hw, repo) {
             .Some((t, mode, est_b)) => {
@@ -716,12 +856,16 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
 
 pub fn humanize_install_error(raw: str) -> str {
     let s = to_ascii_lower(raw)
-    if s.contains("not available in the repository") || s.contains("use another tag") {
+    if s.contains("not available in the repository") || s.contains("use another tag") || s.contains("manifest unknown") {
         "Download cancelled: this specific file isn't available as a standalone model for Ollama. Try a standard version like Q4_K_M, or pick another model."
+    } else if s.contains("401") || s.contains("403") || s.contains("gated") || s.contains("unauthorized") {
+        "Download cancelled: this Hugging Face model is gated or requires login access."
     } else if s.contains("file does not exist") || s.contains("not found") || s.contains("404") {
         "Download cancelled: Ollama couldn't find this model on Hugging Face. Double-check the link or try another version."
     } else if s.contains("no space left") {
         "Download cancelled: your computer ran out of free disk space."
+    } else if s.contains("timed out") || s.contains("timeout") {
+        "Download cancelled: the connection timed out. Check your internet connection and try again."
     } else if s.contains("connection refused") || s.contains("could not reach ollama") {
         "Download cancelled: Ollama isn't responding right now. Rescan or restart Dhampir."
     } else if raw.trim().is_empty() {

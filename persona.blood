@@ -136,7 +136,7 @@ pub fn all_persona_presets() -> std.Vec<PersonaPreset> {
 }
 
 pub fn find_persona_preset(id: str) -> std.Option<PersonaPreset> {
-    let target = id.trim()
+    let target = to_ascii_lower(id.trim())
     for p in all_persona_presets() {
         if p.id == target {
             return .Some(PersonaPreset {
@@ -150,9 +150,39 @@ pub fn find_persona_preset(id: str) -> std.Option<PersonaPreset> {
     .None
 }
 
+pub fn next_persona_id(cur_id: str) -> str {
+    let presets = all_persona_presets()
+    let target = to_ascii_lower(cur_id.trim())
+    let i: u64 = 0u64
+    let n = presets.len()
+    while i < n {
+        if presets[i].id == target {
+            let next_i = (i + 1u64) % n
+            return presets[next_i].id.clone()
+        }
+        i = i + 1u64
+    }
+    "default"
+}
+
+pub fn prev_persona_id(cur_id: str) -> str {
+    let presets = all_persona_presets()
+    let target = to_ascii_lower(cur_id.trim())
+    let i: u64 = 0u64
+    let n = presets.len()
+    while i < n {
+        if presets[i].id == target {
+            let prev_i = if i == 0u64 { n - 1u64 } else { i - 1u64 }
+            return presets[prev_i].id.clone()
+        }
+        i = i + 1u64
+    }
+    "default"
+}
+
 pub fn dhampir_data_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
-        if !xdg.is_empty() {
+        if xdg.starts_with("/") {
             return "$xdg/dhampir"
         }
     }
@@ -182,7 +212,7 @@ pub fn load_soul_md(dir: str) -> str needs { std.sys.Fs } {
 pub fn save_soul_md(dir: str, content: str) -> bool needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
     try {
-        std.sys.write_text(soul_md_path(dir), content)?
+        std.sys.Fs.write_atomic(soul_md_path(dir), content)?
         true
     } catch {
         std.sys.IoError { .. } => false,
@@ -194,23 +224,20 @@ pub fn load_active_persona(dir: str) -> str needs { std.sys.Fs } {
         std.sys.IoError { .. } => return "default",
         std.Malformed { .. } => return "default",
     }
-    let id = raw.trim()
-    if find_persona_preset(id).is_some() {
-        id
-    } else {
-        "default"
+    match find_persona_preset(raw) {
+        .Some(p) => p.id,
+        .None => "default",
     }
 }
 
 pub fn save_active_persona(dir: str, preset_id: str) -> bool needs { std.sys.Fs } {
-    let id = if find_persona_preset(preset_id).is_some() {
-        preset_id.trim()
-    } else {
-        "default"
+    let canonical = match find_persona_preset(preset_id) {
+        .Some(p) => p.id,
+        .None => return false,
     }
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
     try {
-        std.sys.write_text(active_persona_path(dir), id)?
+        std.sys.Fs.write_atomic(active_persona_path(dir), canonical)?
         true
     } catch {
         std.sys.IoError { .. } => false,

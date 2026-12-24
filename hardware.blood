@@ -30,17 +30,6 @@ pub struct HardwareProfile {
     unified_memory: bool,
 }
 
-pub fn default_profile() -> HardwareProfile {
-    HardwareProfile {
-        ram_mb: 8192u64,
-        vram_mb: 0u64,
-        gpu_name: "Unknown (could not detect GPU)",
-        gpu_vendor: GpuVendor.None,
-        cpu_cores: 4u64,
-        unified_memory: false,
-    }
-}
-
 // Blood's typed effect system lets us swap real hardware probing
 // for deterministic fake profiles in tests with zero mocking frameworks.
 pub service HardwareProbe {
@@ -120,10 +109,11 @@ pub fn parse_nvidia_smi_line(text: str) -> std.Option<(str, u64)> {
         if parts.len() >= 2u64 {
             let mb_part = parts[parts.len() - 1u64]
             if parse_strict_u64(mb_part) is .Some(mb) {
-                if mb > best_mb {
+                let name_len = trimmed.len() - mb_part.len() - 1u64
+                let cand_name = trimmed[0u64..name_len].trim()
+                if mb > best_mb && !cand_name.is_empty() {
                     best_mb = mb
-                    let name_len = trimmed.len() - mb_part.len() - 1u64
-                    best_name = trimmed[0u64..name_len].trim()
+                    best_name = cand_name
                 }
             }
         }
@@ -163,16 +153,7 @@ pub fn parse_sysfs_vram_mb(text: str) -> u64 {
 }
 
 pub fn parse_pci_vendor(text: str) -> GpuVendor {
-    let raw = text.trim()
-    let buf = std.bytes.Bytes.new()
-    let i: u64 = 0u64
-    while i < raw.len() {
-        let b = raw.byte(i)
-        let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
-        buf.push_byte(lb)
-        i = i + 1u64
-    }
-    let v = try { buf.to_str()? } catch { std.Malformed { .. } => raw }
+    let v = to_ascii_lower(text.trim())
     if v == "0x1002" {
         GpuVendor.Amd
     } else if v == "0x10de" {
@@ -254,7 +235,8 @@ pub layer HardwareProbe.Live: HardwareProbe needs { std.sys.Fs, std.sys.Process 
             rocm_args.push("vram")
             if run_capture("rocm-smi", move rocm_args) is .Some(rocm_out) {
                 let mb = parse_rocm_smi_vram_mb(rocm_out)
-                if mb > 0u64 {
+                // Ignore tiny APU UMA carveouts (< 1024 MB) just like sysfs fallback.
+                if mb >= 1024u64 {
                     vram_mb = mb
                     gpu_name = "AMD ROCm GPU"
                     gpu_vendor = GpuVendor.Amd

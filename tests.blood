@@ -360,6 +360,137 @@ test "hf json parsing shards addons and humanized errors" {
     }
 
     assert humanize_install_error("400: The specified tag is not available in the repository").contains("standalone model")
+    assert humanize_install_error("403 gated repo").contains("gated")
     assert humanize_install_error("no space left on device").contains("disk space")
     assert humanize_install_error("connection refused").contains("Ollama")
+}
+
+test "loop 1 regressions: hardware rocm, nvidia commas, real 12GB tolerance and sorting" {
+    assert parse_nvidia_smi_line("NVIDIA GeForce, Special Edition, 16384\n") is .Some((n1, m1)) && n1 == "NVIDIA GeForce, Special Edition" && m1 == 16384u64
+    assert parse_nvidia_smi_line(", 12288\n") is .None
+
+    let rocm = "GPU[0] : VRAM Total Memory (B): 8589934592\nGPU[1] : VRAM Total Memory (B): 12868124672\n"
+    assert parse_rocm_smi_vram_mb(rocm) == 12272u64
+    assert format_mem_gb(12272u64) == "12 GB"
+
+    // Real 12 GB AMD GPU (12272 MB) should fit 14B models (min_vram_mb 12288) as GoodFit via 5% reservation tolerance
+    let real12 = HardwareProfile {
+        ram_mb: 31900u64,
+        vram_mb: 12272u64,
+        gpu_name: "AMD Radeon RX 6700 XT",
+        gpu_vendor: GpuVendor.Amd,
+        cpu_cores: 24u64,
+        unified_memory: false,
+    }
+    if find_model("qwen2.5-coder-14b") is .Some(m14) {
+        assert evaluate_fit(real12, m14).fit == FitTier.GoodFit
+    } else {
+        assert false
+    }
+
+    // Small 4 GB GPU + 64 GB RAM should not downgrade a 14B model below CPU-only
+    let big_ram = HardwareProfile {
+        ram_mb: 65536u64,
+        vram_mb: 4096u64,
+        gpu_name: "Small GPU",
+        gpu_vendor: GpuVendor.Nvidia,
+        cpu_cores: 16u64,
+        unified_memory: false,
+    }
+    if find_model("qwen2.5-coder-14b") is .Some(m14b) {
+        assert evaluate_fit(big_ram, m14b).fit == FitTier.GoodFit
+    } else {
+        assert false
+    }
+
+    // Multi-word catalog search and unique catalog invariants
+    let multi = search_models(all_models(), "coding france")
+    assert multi.len() >= 1u64
+    let models = all_models()
+    let seen_ids = std.Vec.new<str>()
+    for m in models {
+        assert !m.id.is_empty()
+        assert !seen_ids.contains(m.id)
+        assert m.min_vram_mb <= m.min_ram_mb
+        seen_ids.push(m.id.clone())
+    }
+}
+
+test "loop 1 regressions: byte-safe chunked UTF-8, strict HTTP status, safe_pct and chat errors" {
+    // Split a 4-byte UTF-8 emoji (F0 9F 98 80) across two HTTP chunks
+    let wire = std.bytes.Bytes.new()
+    wire.push_str("2\r\n")
+    wire.push_byte(0xF0u8)
+    wire.push_byte(0x9Fu8)
+    wire.push_str("\r\n2\r\n")
+    wire.push_byte(0x98u8)
+    wire.push_byte(0x80u8)
+    wire.push_str("\r\n0\r\n\r\n")
+    let decoded = decode_chunked_bytes(wire)
+    assert std.text.from_utf8_lossy(decoded.view_of()) == "😀"
+
+    // Overflowing chunk length must not trap
+    assert decode_chunked_body("ffffffffffffffffffff\r\nhello\r\n") == ""
+
+    assert http_status_is_ok("HTTP/1.1 200 OK\r\nContent-Type: application/json")
+    assert !http_status_is_ok("HTTP/1.1 500 Error 2004\r\n")
+    assert is_chunked_headers("HTTP/1.1 200 OK\r\nTRANSFER-ENCODING: gzip, CHUNKED\r\n")
+    assert safe_pct(1023u64, 1024u64) == 99u64
+    assert format_bytes_gb(42u64 * 1048576u64) == "42 MB"
+    assert format_bytes_gb(500u64 * 1048576u64) == "0.5 GB"
+
+    let (ok_s, msg_s) = parse_ollama_chat_reply_result("{\"message\":{\"role\":\"assistant\",\"content\":\"Hi \\uD83D\\uDE00\"}}")
+    assert ok_s && msg_s == "Hi 😀"
+    let (ok_t, msg_t) = parse_ollama_chat_reply_result("{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"thinking\":\"step 1\"}}")
+    assert ok_t && msg_t == "step 1"
+    let (ok_e, msg_e) = parse_ollama_chat_reply_result("{\"error\":\"model not found\"}")
+    assert !ok_e && msg_e.contains("model not found")
+}
+
+test "loop 1 regressions: hf decimal sizes, shards, quants, percent decode and session security" {
+    // Decimal model size 1.5B must NOT split into "1" + "5B"
+    provide { FakeLaptop8GB } {
+        let hw = HardwareProbe.probe()
+        if estimate_hf_name_fit(hw, "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF") is .Some((_, _, est_b)) {
+            // ~1.0 GB, definitely under 2 GB (would be >3 GB if misread as 5B)
+            assert est_b < 2000000000u64
+        } else {
+            assert false
+        }
+        // Huge number before 'b' must not overflow u64
+        assert estimate_hf_name_fit(hw, "user/model-20251214b-GGUF") is .None
+    }
+
+    // Non-ASCII near "-of-" must not panic, and early "-of-" still detects trailing shard
+    assert extract_quant_from_filename("Q4_K_M/Qwen3-8B.gguf") == ""
+    assert extract_quant_from_filename("Qwen3-8B-UD-Q4_K_XL.gguf") == "UD-Q4_K_XL"
+    assert extract_quant_from_filename("model-v0.2.Q4_K_M.gguf") == "Q4_K_M"
+    assert extract_quant_from_filename("my-qw3-model.gguf") == ""
+
+    let shard_json = "{\"siblings\":[{\"rfilename\":\"café-of-doom-Q4_K_M.gguf\",\"size\":500000000},{\"rfilename\":\"art-of-war-Q2_K-00001-of-00002.gguf\",\"size\":1000000000},{\"rfilename\":\"art-of-war-Q2_K-00002-of-00002.gguf\",\"size\":1000000000}]}"
+    let sfiles = parse_hf_repo_files(shard_json)
+    assert sfiles.len() == 3u64
+    assert sfiles[0].shard_total == 0u64
+    assert sfiles[1].shard_idx == 1u64 && sfiles[1].shard_total == 2u64
+
+    // downloads before id in HF search JSON
+    let sr = "[{\"downloads\":999,\"likes\":42,\"id\":\"org/model-7B-GGUF\"}]"
+    let sitems = parse_hf_search_json(sr)
+    assert sitems.len() == 1u64 && sitems[0].downloads == 999u64 && sitems[0].likes == 42u64
+
+    // Web URL query percent-decoding
+    assert query_param_value("q=qwen%203.5&foo=bar", "q") == "qwen 3.5"
+    assert query_param_value("q=mistral+nemo", "q") == "mistral nemo"
+    assert query_param_value("repo=unsloth%2FInkling-2-Mini-GGUF", "repo") == "unsloth/Inkling-2-Mini-GGUF"
+
+    // Strict session ID & case-insensitive persona checks
+    assert !is_safe_session_id(".")
+    assert !is_safe_session_id(".hidden")
+    assert !is_safe_session_id("has space")
+    assert find_persona_preset("TSUNDERE") is .Some(p) && p.id == "tsundere"
+    assert prev_persona_id("default") == "hype"
+    provide { std.sys.MemFs } {
+        let dir = "/mem/dhampir-p"
+        assert !save_active_persona(dir, "nonexistent-preset")
+    }
 }

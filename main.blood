@@ -4,6 +4,10 @@ fn say(line: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out("$line\n")? } catch { std.sys.IoError { .. } => () }
 }
 
+fn say_err(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(line)
+}
+
 fn print_banner() needs { std.sys.Stdio } {
     say("dhampir - Friendly local AI model finder & installer")
     say("----------------------------------------------------")
@@ -87,8 +91,8 @@ fn cmd_browse(cat_opt: std.Option<str>) -> u8 needs { std.sys.Stdio, HardwarePro
                     0u8
                 },
                 .None => {
-                    say("Unknown category '$raw'.")
-                    say("Available categories: coding, research, companion, math, general")
+                    say_err("Unknown category '$raw'.")
+                    say_err("Available categories: coding, research, companion, math, general")
                     1u8
                 },
             }
@@ -162,8 +166,8 @@ fn cmd_info(id: str) -> u8 needs { std.sys.Stdio, HardwareProbe } {
             0u8
         },
         .None => {
-            say("Couldn't find model '$id'.")
-            say("Run 'dhampir browse' to see all available model IDs.")
+            say_err("Couldn't find model '$id'.")
+            say_err("Run 'dhampir browse' to see all available model IDs.")
             1u8
         },
     }
@@ -177,20 +181,28 @@ fn cmd_install(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process,
     while i < args.len() {
         let arg = args[i]
         if arg == "--ollama" {
+            if chosen is .Some(Backend.LmStudio) {
+                say_err("Cannot specify both --ollama and --lmstudio.")
+                return 1u8
+            }
             chosen = .Some(Backend.Ollama)
         } else if arg == "--lmstudio" {
+            if chosen is .Some(Backend.Ollama) {
+                say_err("Cannot specify both --ollama and --lmstudio.")
+                return 1u8
+            }
             chosen = .Some(Backend.LmStudio)
         } else if arg == "--dry-run" {
             dry_run = true
         } else if arg.starts_with("-") {
-            say("Unknown flag '$arg'.")
-            say("Usage: dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]")
+            say_err("Unknown flag '$arg'.")
+            say_err("Usage: dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]")
             return 1u8
         } else if id_opt.is_none() {
             id_opt = .Some(arg.clone())
         } else {
-            say("Unexpected argument '$arg'.")
-            say("Usage: dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]")
+            say_err("Unexpected argument '$arg'.")
+            say_err("Usage: dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]")
             return 1u8
         }
         i = i + 1u64
@@ -198,7 +210,7 @@ fn cmd_install(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process,
     let id = match id_opt {
         .Some(v) => v,
         .None => {
-            say("Usage: dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]")
+            say_err("Usage: dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]")
             return 1u8
         },
     }
@@ -206,7 +218,7 @@ fn cmd_install(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process,
     let m = match find_model(id) {
         .Some(found) => found,
         .None => {
-            say("Couldn't find model '$id'. Run 'dhampir browse' to list IDs.")
+            say_err("Couldn't find model '$id'. Run 'dhampir browse' to list IDs.")
             return 1u8
         },
     }
@@ -216,15 +228,31 @@ fn cmd_install(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process,
     let bs = detect_backends()
 
     let backend = match chosen {
-        .Some(b) => b,
+        .Some(b) => {
+            if !dry_run {
+                if b == Backend.Ollama && !bs.ollama_installed {
+                    say_err("Ollama was explicitly selected, but 'ollama' was not found on your PATH.")
+                    return 1u8
+                }
+                if b == Backend.LmStudio && !bs.lmstudio_installed {
+                    say_err("LM Studio was explicitly selected, but 'lms' was not found on your PATH.")
+                    return 1u8
+                }
+            }
+            b
+        },
         .None => match preferred_backend(bs) {
             .Some(b) => b,
             .None => {
-                say("Neither Ollama nor LM Studio CLI ('lms') was found on your PATH.")
-                say("Install one first, then run this command again:")
-                say("  Ollama   : https://ollama.com")
-                say("  LM Studio: https://lmstudio.ai")
-                return 1u8
+                if dry_run {
+                    Backend.Ollama
+                } else {
+                    say_err("Neither Ollama nor LM Studio CLI ('lms') was found on your PATH.")
+                    say_err("Install one first, then run this command again:")
+                    say_err("  Ollama   : https://ollama.com")
+                    say_err("  LM Studio: https://lmstudio.ai")
+                    return 1u8
+                }
             },
         },
     }
@@ -257,18 +285,26 @@ fn cmd_run(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std
     while i < args.len() {
         let arg = args[i]
         if arg == "--ollama" {
+            if chosen is .Some(Backend.LmStudio) {
+                say_err("Cannot specify both --ollama and --lmstudio.")
+                return 1u8
+            }
             chosen = .Some(Backend.Ollama)
         } else if arg == "--lmstudio" {
+            if chosen is .Some(Backend.Ollama) {
+                say_err("Cannot specify both --ollama and --lmstudio.")
+                return 1u8
+            }
             chosen = .Some(Backend.LmStudio)
         } else if arg.starts_with("-") {
-            say("Unknown flag '$arg'.")
-            say("Usage: dhampir run <model-id> [--ollama|--lmstudio]")
+            say_err("Unknown flag '$arg'.")
+            say_err("Usage: dhampir run <model-id> [--ollama|--lmstudio]")
             return 1u8
         } else if id_opt.is_none() {
             id_opt = .Some(arg.clone())
         } else {
-            say("Unexpected argument '$arg'.")
-            say("Usage: dhampir run <model-id> [--ollama|--lmstudio]")
+            say_err("Unexpected argument '$arg'.")
+            say_err("Usage: dhampir run <model-id> [--ollama|--lmstudio]")
             return 1u8
         }
         i = i + 1u64
@@ -276,24 +312,34 @@ fn cmd_run(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std
     let id = match id_opt {
         .Some(v) => v,
         .None => {
-            say("Usage: dhampir run <model-id> [--ollama|--lmstudio]")
+            say_err("Usage: dhampir run <model-id> [--ollama|--lmstudio]")
             return 1u8
         },
     }
     let m = match find_model(id) {
         .Some(found) => found,
         .None => {
-            say("Couldn't find model '$id'. Run 'dhampir browse' to list IDs.")
+            say_err("Couldn't find model '$id'. Run 'dhampir browse' to list IDs.")
             return 1u8
         },
     }
     let bs = detect_backends()
     let backend = match chosen {
-        .Some(b) => b,
+        .Some(b) => {
+            if b == Backend.Ollama && !bs.ollama_installed {
+                say_err("Ollama was explicitly selected, but 'ollama' was not found on your PATH.")
+                return 1u8
+            }
+            if b == Backend.LmStudio && !bs.lmstudio_installed {
+                say_err("LM Studio was explicitly selected, but 'lms' was not found on your PATH.")
+                return 1u8
+            }
+            b
+        },
         .None => match preferred_backend(bs) {
             .Some(b) => b,
             .None => {
-                say("Neither Ollama nor LM Studio CLI ('lms') was found on your PATH.")
+                say_err("Neither Ollama nor LM Studio CLI ('lms') was found on your PATH.")
                 return 1u8
             },
         },
@@ -314,14 +360,45 @@ fn cmd_help() needs { std.sys.Stdio } {
     say("  dhampir tui                          Launch the interactive Dhampir TUI")
     say("  dhampir web [--port PORT]            Launch the Dhampir local web UI")
     say("  dhampir scan                         Scan your hardware & show top picks")
-    say("  dhampir browse [category]            Browse all models or one category")
+    say("  dhampir browse [category]            Browse all models or one category (alias: list)")
     say("  dhampir search <query>               Search by name, goal, or keyword")
-    say("  dhampir info <model-id>              Plain-English card & fit explanation")
+    say("  dhampir info <model-id>              Plain-English card & fit explanation (alias: show)")
     say("  dhampir install <model-id> [flags]   Install via Ollama or LM Studio")
-    say("  dhampir run <model-id> [flags]       Chat with an installed model")
+    say("  dhampir run <model-id> [flags]       Chat with an installed model (alias: chat)")
+    say("  dhampir --version                    Show Dhampir version")
     say("")
     say("Categories: coding, research, companion, math, general")
     say("Install flags: --ollama, --lmstudio, --dry-run")
+    say("Run flags    : --ollama, --lmstudio")
+}
+
+fn parse_web_port_args(args: std.Vec<str>) -> std.Option<u16> needs { std.sys.Stdio } {
+    let port: u16 = 7865u16
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--port" || a == "-p" {
+            if i + 1u64 >= args.len() {
+                say_err("Missing port number after '$a'. Usage: dhampir web [--port 1..65535]")
+                return .None
+            }
+            let raw = args[i + 1u64]
+            let parsed = try { std.num.parse_u64(raw)? } catch {
+                std.Malformed { .. } => 0u64,
+                std.Overflow { .. } => 0u64,
+            }
+            if parsed < 1u64 || parsed > 65535u64 {
+                say_err("Invalid port '$raw'. Choose a port between 1 and 65535.")
+                return .None
+            }
+            port = parsed.to_u16()
+            i = i + 2u64
+        } else {
+            say_err("Unknown flag '$a'. Usage: dhampir web [--port PORT]")
+            return .None
+        }
+    }
+    .Some(port)
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, std.os.ExitCleanup } {
@@ -334,14 +411,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         if verb == "tui" {
             run_tui()
         } else if verb == "web" {
-            let port: u16 = 7865u16
-            if args.len() >= 3u64 && args[1] == "--port" {
-                port = try { std.num.parse_u64(args[2])?.to_u16() } catch {
-                    std.Malformed { .. } => 7865u16,
-                    std.Overflow { .. } => 7865u16,
-                }
+            match parse_web_port_args(args) {
+                .Some(port) => run_web(port),
+                .None => 1u8,
             }
-            run_web(port)
         } else if verb == "scan" {
             cmd_scan()
             0u8
@@ -362,25 +435,28 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
                 cmd_search(std.text.join(parts, " "))
                 0u8
             } else {
-                say("Usage: dhampir search <query>")
+                say_err("Usage: dhampir search <query>")
                 1u8
             }
         } else if verb == "info" || verb == "show" {
             if args.len() >= 2u64 {
                 cmd_info(args[1])
             } else {
-                say("Usage: dhampir info <model-id>")
+                say_err("Usage: dhampir info <model-id>")
                 1u8
             }
         } else if verb == "install" {
             cmd_install(args)
         } else if verb == "run" || verb == "chat" {
             cmd_run(args)
+        } else if verb == "--version" || verb == "-v" || verb == "version" {
+            say("dhampir 0.1.0 (written in Blood)")
+            0u8
         } else if verb == "help" || verb == "--help" || verb == "-h" {
             cmd_help()
             0u8
         } else {
-            say("Unknown command '$verb'.")
+            say_err("Unknown command '$verb'.")
             cmd_help()
             1u8
         }

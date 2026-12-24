@@ -105,29 +105,35 @@ pub fn parse_ollama_list_names(text: str) -> std.Vec<str> {
 }
 
 fn normalize_tag_cmp(s: str) -> str {
-    let buf = std.bytes.Bytes.with_capacity(s.len())
-    let i: u64 = 0u64
-    while i < s.len() {
-        let b = s.byte(i)
-        let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
-        buf.push_byte(lb)
-        i = i + 1u64
-    }
-    let lower = try { buf.to_str()? } catch { std.Malformed { .. } => s.clone() }
-    if lower.ends_with(":latest") {
-        let end = lower.len() - 7u64
-        lower[0u64..end].clone()
+    let lower = to_ascii_lower(s.trim())
+    let norm = if lower.starts_with("huggingface.co/") {
+        "hf.co/${lower[15u64..lower.len()]}"
     } else {
         lower
+    }
+    if norm.ends_with(":latest") {
+        let end = norm.len() - 7u64
+        norm[0u64..end].clone()
+    } else {
+        norm
     }
 }
 
 fn strip_quant_suffix(s: str) -> str {
-    let colon: std.Option<u64> = try { .Some(s.find(":")?) } catch { std.NotFound { .. } => .None }
-    match colon {
-        .Some(pos) => s[0u64..pos].clone(),
-        .None => s.clone(),
+    // Only strip the LAST ':' that occurs after the last '/' (so registry ports aren't stripped).
+    let n = s.len()
+    let i = n
+    while i > 0u64 {
+        i = i - 1u64
+        let b = s.byte(i)
+        if b == 58u8 { // ':'
+            return s[0u64..i].clone()
+        }
+        if b == 47u8 { // '/'
+            break
+        }
     }
+    s.clone()
 }
 
 pub fn is_model_installed(m: ModelSpec, installed: std.Vec<str>) -> bool {
@@ -143,40 +149,69 @@ pub fn is_model_installed(m: ModelSpec, installed: std.Vec<str>) -> bool {
             return true
         }
         // Match HF/Ollama quant tags like `hf.co/user/repo:Q4_K_M` vs `user/repo`
-        if want_tag_base.starts_with("hf.co/") && (got_base == want_tag_base || got == want_lms) {
+        if want_tag_base.starts_with("hf.co/") && got_base == want_tag_base {
             return true
         }
     }
     false
 }
 
-// Scans `~/.lmstudio/models/<author>/<repo>` so models downloaded via LM Studio/Hermes
-// automatically appear under Installed too.
-pub fn scan_lmstudio_models_dir() -> std.Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let out = std.Vec.new<str>()
-    let home = match std.sys.Env.var("HOME") {
-        .Some(h) => h,
-        .None => return out,
+fn dir_has_model_files(dir: str) -> bool needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return false }
+    for e in entries {
+        if e.name.starts_with(".") {
+            continue
+        }
+        let lo = to_ascii_lower(e.name)
+        if lo.ends_with(".gguf") || lo.ends_with(".safetensors") || lo.ends_with(".bin") || lo.ends_with(".mlx") {
+            return true
+        }
     }
-    let root = "$home/.lmstudio/models"
-    let authors = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return out }
+    false
+}
+
+fn scan_lmstudio_root(root: str, mut out: std.Vec<str>) needs { std.sys.Fs } {
+    let authors = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return () }
     for author in authors {
+        if author.name.starts_with(".") {
+            continue
+        }
         let adir = "$root/${author.name}"
         let repos = try { std.sys.Fs.list(adir)? } catch { std.sys.IoError { .. } => continue }
         for repo in repos {
+            if repo.name.starts_with(".") {
+                continue
+            }
+            let rdir = "$adir/${repo.name}"
+            if !dir_has_model_files(rdir) {
+                continue
+            }
             let entry = "${author.name}/${repo.name}"
             if !out.contains(entry) {
                 out.push(entry)
             }
         }
     }
+}
+
+// Scans `~/.lmstudio/models/<author>/<repo>` (and legacy `~/.cache/lm-studio/models`) so models
+// downloaded via LM Studio/Hermes automatically appear under Installed too.
+pub fn scan_lmstudio_models_dir() -> std.Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out = std.Vec.new<str>()
+    let home = match std.sys.Env.var("HOME") {
+        .Some(h) => h,
+        .None => return out,
+    }
+    scan_lmstudio_root("$home/.lmstudio/models", mut out)
+    scan_lmstudio_root("$home/.cache/lm-studio/models", mut out)
     out
 }
 
 // Queries Ollama's local /api/tags endpoint if running AND checks ~/.lmstudio/models.
 pub fn detect_installed_models() -> std.Vec<str> needs { std.sys.Net, std.sys.Env, std.sys.Fs } {
     let out = scan_lmstudio_models_dir()
-    let fd = try { std.sys.Net.connect(ollama_addr(), .None)? } catch {
+    let timeout = std.os.Timespec { sec: 2i64, nsec: 0i64 }
+    let fd = try { std.sys.Net.connect(ollama_addr(), .Some(timeout))? } catch {
         std.sys.IoError { .. } => return out,
     }
     defer std.sys.Net.close_quiet(move fd)
@@ -193,24 +228,42 @@ pub fn detect_installed_models() -> std.Vec<str> needs { std.sys.Net, std.sys.En
     }
     let chunk = std.bytes.Bytes.with_capacity(4096u64)
     let resp = std.bytes.Bytes.new()
+    let max_bytes: u64 = 4194304u64 // 4 MB cap
+    let read_err = false
     loop {
         chunk.clear()
-        let n = try { std.sys.Net.recv_upto(fd, mut chunk, 4096u64)? } catch { std.sys.IoError { .. } => 0u64 }
+        let n = try {
+            std.sys.Net.recv_upto(fd, mut chunk, 4096u64)?
+        } catch {
+            std.sys.IoError { .. } => {
+                read_err = true
+                0u64
+            },
+        }
         if n == 0u64 {
+            break
+        }
+        if resp.len() + n > max_bytes {
             break
         }
         resp.push_bytes(chunk.view_of())
     }
-    let raw = try { resp.to_str()? } catch { std.Malformed { .. } => return out }
-    let (headers, raw_body) = match split_http_headers(raw) {
+    if read_err && resp.is_empty() {
+        return out
+    }
+    let (headers, body_bytes) = match split_http_headers_bytes(resp) {
         .Some(pair) => pair,
-        .None => ("", raw.clone()),
+        .None => ("", resp),
     }
-    let body = if is_chunked_headers(headers) {
-        decode_chunked_body(raw_body)
+    if !headers.is_empty() && !http_status_is_ok(headers) {
+        return out
+    }
+    let decoded = if is_chunked_headers(headers) {
+        decode_chunked_bytes(body_bytes)
     } else {
-        raw_body
+        body_bytes
     }
+    let body = std.text.from_utf8_lossy(decoded.view_of())
     for name in parse_ollama_tags_json(body) {
         if !out.contains(name) {
             out.push(name.clone())
@@ -236,6 +289,9 @@ pub fn format_run_command(b: Backend, m: ModelSpec) -> str {
 pub fn format_bytes_gb(bytes: u64) -> str {
     // Divide before multiplying to avoid u64 overflow on very large values.
     let mb = bytes / 1048576u64
+    if mb < 100u64 {
+        return "$mb MB"
+    }
     let tenths = (mb * 10u64 + 512u64) / 1024u64
     let whole = tenths / 10u64
     let frac = tenths % 10u64
@@ -555,6 +611,54 @@ pub fn parse_ollama_pull_line(line: str) -> std.Option<PullProgress> {
     })
 }
 
+pub fn split_http_headers_bytes(raw: std.bytes.Bytes) -> std.Option<(str, std.bytes.Bytes)> {
+    let v = raw.view_of()
+    let n = v.len()
+    // Find \r\n\r\n first
+    let i: u64 = 0u64
+    while i + 3u64 < n {
+        if v[i] == 13u8 && v[i + 1u64] == 10u8 && v[i + 2u64] == 13u8 && v[i + 3u64] == 10u8 {
+            let hdr_bytes = std.bytes.Bytes.with_capacity(i)
+            let k: u64 = 0u64
+            while k < i {
+                hdr_bytes.push_byte(v[k])
+                k = k + 1u64
+            }
+            let body_start = i + 4u64
+            let body_bytes = std.bytes.Bytes.with_capacity(n - body_start)
+            let m = body_start
+            while m < n {
+                body_bytes.push_byte(v[m])
+                m = m + 1u64
+            }
+            return .Some((std.text.from_utf8_lossy(hdr_bytes.view_of()), body_bytes))
+        }
+        i = i + 1u64
+    }
+    // Fallback to \n\n
+    i = 0u64
+    while i + 1u64 < n {
+        if v[i] == 10u8 && v[i + 1u64] == 10u8 {
+            let hdr_bytes = std.bytes.Bytes.with_capacity(i)
+            let k: u64 = 0u64
+            while k < i {
+                hdr_bytes.push_byte(v[k])
+                k = k + 1u64
+            }
+            let body_start = i + 2u64
+            let body_bytes = std.bytes.Bytes.with_capacity(n - body_start)
+            let m = body_start
+            while m < n {
+                body_bytes.push_byte(v[m])
+                m = m + 1u64
+            }
+            return .Some((std.text.from_utf8_lossy(hdr_bytes.view_of()), body_bytes))
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
 pub fn split_http_headers(raw: str) -> std.Option<(str, str)> {
     let crlf_pos: std.Option<u64> = try { .Some(raw.find("\r\n\r\n")?) } catch { std.NotFound { .. } => .None }
     if crlf_pos is .Some(pos) {
@@ -568,9 +672,13 @@ pub fn split_http_headers(raw: str) -> std.Option<(str, str)> {
 }
 
 pub fn is_chunked_headers(headers: str) -> bool {
-    headers.contains("Transfer-Encoding: chunked")
-        || headers.contains("transfer-encoding: chunked")
-        || headers.contains("Transfer-Encoding: Chunked")
+    for line in headers.lines() {
+        let lo = to_ascii_lower(line.trim())
+        if lo.starts_with("transfer-encoding:") && lo.contains("chunked") {
+            return true
+        }
+    }
+    false
 }
 
 pub fn http_status_is_ok(headers: str) -> bool {
@@ -579,7 +687,23 @@ pub fn http_status_is_ok(headers: str) -> bool {
         return false
     }
     let first = lines[0].trim()
-    first.contains(" 200") || first.contains(" 201") || first.contains(" 204")
+    if !first.starts_with("HTTP/") {
+        return false
+    }
+    let sp: std.Option<u64> = try { .Some(first.find(" ")?) } catch { std.NotFound { .. } => .None }
+    let after = match sp {
+        .Some(p) => first[p + 1u64..first.len()].trim(),
+        .None => return false,
+    }
+    if after.len() < 3u64 {
+        return false
+    }
+    let code_s = after[0u64..3u64].clone()
+    let code = try { std.num.parse_u64(code_s)? } catch {
+        std.Malformed { .. } => return false,
+        std.Overflow { .. } => return false,
+    }
+    code >= 200u64 && code < 300u64
 }
 
 fn parse_chunk_size_hex(line: str) -> std.Option<u64> {
@@ -593,10 +717,13 @@ fn parse_chunk_size_hex(line: str) -> std.Option<u64> {
     let saw_digit = false
     while i < n {
         let b = trimmed.byte(i)
-        if b == 59u8 { // ';' chunk extension
+        if b == 59u8 || b == 32u8 || b == 9u8 { // ';' chunk extension or trailing whitespace
             break
         }
         if hex_val(b) is .Some(d) {
+            if acc > 0x0FFFFFFFFFFFFFFFu64 {
+                return .None
+            }
             acc = (acc << 4u64) | d
             saw_digit = true
         } else {
@@ -607,18 +734,27 @@ fn parse_chunk_size_hex(line: str) -> std.Option<u64> {
     if saw_digit { .Some(acc) } else { .None }
 }
 
-// Decodes an HTTP/1.1 Transfer-Encoding: chunked body cleanly.
-pub fn decode_chunked_body(body: str) -> str {
+// Byte-safe HTTP/1.1 Transfer-Encoding: chunked decoder (safe when UTF-8 spans chunks).
+pub fn decode_chunked_bytes(body: std.bytes.Bytes) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
+    let v = body.view_of()
+    let n = v.len()
     let pos: u64 = 0u64
-    let n = body.len()
     while pos < n {
-        let nl: std.Option<u64> = try { .Some(body.find_from("\n", pos)?) } catch { std.NotFound { .. } => .None }
-        let line_end = match nl {
-            .Some(e) => e,
-            .None => break,
+        let line_end = pos
+        while line_end < n && v[line_end] != 10u8 {
+            line_end = line_end + 1u64
         }
-        let size_line = body[pos..line_end].trim()
+        if line_end >= n {
+            break
+        }
+        let line_buf = std.bytes.Bytes.with_capacity(line_end - pos)
+        let li = pos
+        while li < line_end {
+            line_buf.push_byte(v[li])
+            li = li + 1u64
+        }
+        let size_line = std.text.from_utf8_lossy(line_buf.view_of())
         let chunk_len = match parse_chunk_size_hex(size_line) {
             .Some(sz) => sz,
             .None => break,
@@ -627,24 +763,37 @@ pub fn decode_chunked_body(body: str) -> str {
             break
         }
         let data_start = line_end + 1u64
-        let data_end = if data_start + chunk_len > n { n } else { data_start + chunk_len }
+        if data_start >= n {
+            break
+        }
+        let avail = n - data_start
+        let take = if chunk_len > avail { avail } else { chunk_len }
+        let data_end = data_start + take
         let k = data_start
         while k < data_end {
-            out.push_byte(body.byte(k))
+            out.push_byte(v[k])
             k = k + 1u64
         }
-        if data_start + chunk_len > n {
+        if chunk_len > avail {
             break
         }
         pos = data_end
-        if pos < n && body.byte(pos) == 13u8 {
+        if pos < n && v[pos] == 13u8 {
             pos = pos + 1u64
         }
-        if pos < n && body.byte(pos) == 10u8 {
+        if pos < n && v[pos] == 10u8 {
             pos = pos + 1u64
         }
     }
-    try { out.to_str()? } catch { std.Malformed { .. } => body.clone() }
+    out
+}
+
+// Decodes an HTTP/1.1 Transfer-Encoding: chunked body cleanly.
+pub fn decode_chunked_body(body: str) -> str {
+    let raw = std.bytes.Bytes.with_capacity(body.len())
+    raw.push_str(body)
+    let decoded = decode_chunked_bytes(raw)
+    std.text.from_utf8_lossy(decoded.view_of())
 }
 
 fn find_byte_in(b: std.bytes.Bytes, needle: u8) -> std.Option<u64> {
@@ -660,25 +809,20 @@ fn find_byte_in(b: std.bytes.Bytes, needle: u8) -> std.Option<u64> {
     .None
 }
 
-fn pop_line_bytes(mut pending: std.bytes.Bytes) -> std.Option<str> {
+fn pop_line_bytes(mut pending: std.bytes.Bytes) -> std.Option<(str, bool)> {
     let nl = find_byte_in(pending, 10u8)
     match nl {
         .Some(pos) => {
-            let line_buf = std.bytes.Bytes.with_capacity(pos)
-            let rest_buf = std.bytes.Bytes.with_capacity(pending.len() - pos - 1u64)
             let v = pending.view_of()
+            let is_blank = pos == 0u64 || (pos == 1u64 && v[0u64] == 13u8)
+            let line_buf = std.bytes.Bytes.with_capacity(pos)
             let i: u64 = 0u64
             while i < pos {
                 line_buf.push_byte(v[i])
                 i = i + 1u64
             }
-            let j = pos + 1u64
-            while j < v.len() {
-                rest_buf.push_byte(v[j])
-                j = j + 1u64
-            }
-            pending = rest_buf
-            try { .Some(line_buf.to_str()?) } catch { std.Malformed { .. } => .Some("") }
+            std.bytes.Bytes.consume(mut pending, pos + 1u64)
+            .Some((std.text.from_utf8_lossy(line_buf.view_of()), is_blank))
         },
         .None => .None,
     }
@@ -696,26 +840,28 @@ fn ollama_addr() -> std.sys.SocketAddr {
 }
 
 pub fn is_ollama_running() -> bool needs { std.sys.Net } {
-    let fd = try { std.sys.Net.connect(ollama_addr(), .None)? } catch { std.sys.IoError { .. } => return false }
+    let timeout = std.os.Timespec { sec: 2i64, nsec: 0i64 }
+    let fd = try { std.sys.Net.connect(ollama_addr(), .Some(timeout))? } catch { std.sys.IoError { .. } => return false }
     std.sys.Net.close_quiet(move fd)
     true
 }
 
-// Ensures the local Ollama daemon is accepting connections on 127.0.0.1:11434.
-// If it isn't running yet, starts `ollama serve` detached in the background and
-// waits briefly until it answers so users never need a second terminal.
-pub fn ensure_ollama_running() -> bool needs { std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn ensure_ollama_running_impl(verbose: bool) -> bool needs { std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     if is_ollama_running() {
         return true
     }
     if !command_exists("ollama") {
-        let _ = try { std.sys.Stdio.write_out("\x1b[1;38;2;219;84;114mDhampir\x1b[0m  Ollama is not installed on PATH.\n")? } catch { std.sys.IoError { .. } => () }
+        if verbose {
+            let _ = try { std.sys.Stdio.write_out("\x1b[1;38;2;219;84;114mDhampir\x1b[0m  Ollama is not installed on PATH.\n")? } catch { std.sys.IoError { .. } => () }
+        }
         return false
     }
-    let _ = try { std.sys.Stdio.write_out("\x1b[1;38;2;219;84;114mDhampir\x1b[0m  Starting Ollama in the background...\n")? } catch { std.sys.IoError { .. } => () }
+    if verbose {
+        let _ = try { std.sys.Stdio.write_out("\x1b[1;38;2;219;84;114mDhampir\x1b[0m  Starting Ollama in the background...\n")? } catch { std.sys.IoError { .. } => () }
+    }
     let args = std.Vec.new<str>()
     args.push("-c")
-    args.push("nohup ollama serve >/dev/null 2>&1 &")
+    args.push("if command -v setsid >/dev/null 2>&1; then setsid ollama serve </dev/null >/dev/null 2>&1 & else nohup ollama serve </dev/null >/dev/null 2>&1 & fi")
     let cmd = std.sys.Command {
         program: "sh",
         args: move args,
@@ -737,6 +883,16 @@ pub fn ensure_ollama_running() -> bool needs { std.sys.Net, std.sys.Process, std
     false
 }
 
+// Ensures the local Ollama daemon is accepting connections on 127.0.0.1:11434.
+pub fn ensure_ollama_running() -> bool needs { std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    ensure_ollama_running_impl(true)
+}
+
+// Quiet variant safe for TUI/Web background workers (never writes ANSI to stdout).
+pub fn ensure_ollama_running_quiet() -> bool needs { std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    ensure_ollama_running_impl(false)
+}
+
 fn safe_pct(completed: u64, total: u64) -> u64 {
     if total == 0u64 {
         return 0u64
@@ -744,14 +900,17 @@ fn safe_pct(completed: u64, total: u64) -> u64 {
     if completed >= total {
         return 100u64
     }
-    // Scale down large totals to avoid u64 overflow in completed * 100.
-    let c = completed / 1024u64
-    let t = total / 1024u64
-    if t == 0u64 {
-        (completed * 100u64) / total
-    } else {
+    // Only scale down if completed * 100 could overflow u64.
+    if completed > 100000000000000000u64 {
+        let c = completed / 1024u64
+        let t = total / 1024u64
+        if t == 0u64 {
+            return 100u64
+        }
         let p = (c * 100u64) / t
         if p > 100u64 { 100u64 } else { p }
+    } else {
+        (completed * 100u64) / total
     }
 }
 
@@ -795,7 +954,8 @@ fn handle_pull_json_line(
 }
 
 pub fn pull_via_ollama_api_with_msg(tag: str) -> std.Option<(bool, str)> needs { std.sys.Net, std.sys.Stdio } {
-    let fd = try { std.sys.Net.connect(ollama_addr(), .None)? } catch { std.sys.IoError { .. } => return .None }
+    let timeout = std.os.Timespec { sec: 5i64, nsec: 0i64 }
+    let fd = try { std.sys.Net.connect(ollama_addr(), .Some(timeout))? } catch { std.sys.IoError { .. } => return .None }
     defer std.sys.Net.close_quiet(move fd)
 
     let safe_tag = json_escape(tag)
@@ -822,12 +982,20 @@ pub fn pull_via_ollama_api_with_msg(tag: str) -> std.Option<(bool, str)> needs {
     let succeeded = false
     let failed = false
     let err_msg = ""
+    let read_err = false
     let last_pct: u64 = 0u64
     let active_digest = ""
 
     loop {
         chunk.clear()
-        let n = try { std.sys.Net.recv_upto(fd, mut chunk, 4096u64)? } catch { std.sys.IoError { .. } => 0u64 }
+        let n = try {
+            std.sys.Net.recv_upto(fd, mut chunk, 4096u64)?
+        } catch {
+            std.sys.IoError { .. } => {
+                read_err = true
+                0u64
+            },
+        }
         if n == 0u64 {
             break
         }
@@ -836,13 +1004,13 @@ pub fn pull_via_ollama_api_with_msg(tag: str) -> std.Option<(bool, str)> needs {
         loop {
             let line_opt = pop_line_bytes(mut pending)
             match line_opt {
-                .Some(raw_line) => {
+                .Some((raw_line, is_blank)) => {
                     if !in_body {
                         if !saw_status {
                             saw_status = true
-                            http_ok = raw_line.contains(" 200") || raw_line.contains(" 201")
+                            http_ok = http_status_is_ok(raw_line)
                         }
-                        if raw_line.trim().is_empty() {
+                        if is_blank {
                             in_body = true
                         }
                         continue
@@ -856,7 +1024,7 @@ pub fn pull_via_ollama_api_with_msg(tag: str) -> std.Option<(bool, str)> needs {
 
     // Flush any final line remaining without a trailing newline at EOF.
     if in_body && !pending.is_empty() {
-        let tail = try { pending.to_str()? } catch { std.Malformed { .. } => "" }
+        let tail = std.text.from_utf8_lossy(pending.view_of())
         if !tail.trim().is_empty() {
             handle_pull_json_line(tail, mut last_pct, mut active_digest, mut succeeded, mut failed, mut err_msg)
         }
@@ -866,6 +1034,11 @@ pub fn pull_via_ollama_api_with_msg(tag: str) -> std.Option<(bool, str)> needs {
     if failed {
         let _ = try { std.sys.Stdio.write_out("Ollama error: $err_msg\n")? } catch { std.sys.IoError { .. } => () }
         return .Some((false, err_msg))
+    }
+    if read_err && !succeeded {
+        let msg = "Connection to Ollama dropped during download."
+        let _ = try { std.sys.Stdio.write_out("$msg\n")? } catch { std.sys.IoError { .. } => () }
+        return .Some((false, msg))
     }
     if !http_ok {
         let msg = "Ollama returned an HTTP error while pulling '$tag'."
@@ -880,22 +1053,16 @@ pub fn pull_via_ollama_api_with_msg(tag: str) -> std.Option<(bool, str)> needs {
     .Some((true, ""))
 }
 
-fn pull_via_ollama_api(tag: str) -> std.Option<bool> needs { std.sys.Net, std.sys.Stdio } {
-    match pull_via_ollama_api_with_msg(tag) {
-        .Some((ok, _)) => .Some(ok),
-        .None => .None,
-    }
-}
-
-pub fn run_install(b: Backend, m: ModelSpec) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock } {
+pub fn run_install_with_msg(b: Backend, m: ModelSpec) -> (bool, str) needs { std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock } {
     match b {
         Backend.Ollama => {
             if !ensure_ollama_running() {
-                let _ = try { std.sys.Stdio.write_out("Could not start Ollama automatically. Make sure Ollama is installed.\n\n")? } catch { std.sys.IoError { .. } => () }
-                return false
+                let msg = "Could not start Ollama automatically. Make sure Ollama is installed."
+                let _ = try { std.sys.Stdio.write_out("$msg\n\n")? } catch { std.sys.IoError { .. } => () }
+                return (false, msg)
             }
-            match pull_via_ollama_api(m.ollama_tag) {
-                .Some(ok) => ok,
+            match pull_via_ollama_api_with_msg(m.ollama_tag) {
+                .Some(pair) => pair,
                 .None => {
                     let _ = try { std.sys.Stdio.write_out("Could not reach Ollama's live progress API — falling back to 'ollama pull'.\n\n")? } catch { std.sys.IoError { .. } => () }
                     let args = std.Vec.new<str>()
@@ -909,8 +1076,12 @@ pub fn run_install(b: Backend, m: ModelSpec) -> bool needs { std.sys.Process, st
                         stderr: std.sys.Stream.Inherit,
                         timeout_ns: 0u64,
                     }
-                    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return false }
-                    out.status is std.sys.Exit.Code { code: 0u8 }
+                    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return (false, "Could not run 'ollama pull'.") }
+                    if out.status is std.sys.Exit.Code { code: 0u8 } {
+                        (true, "")
+                    } else {
+                        (false, "Ollama pull exited with an error.")
+                    }
                 },
             }
         },
@@ -927,10 +1098,19 @@ pub fn run_install(b: Backend, m: ModelSpec) -> bool needs { std.sys.Process, st
                 stderr: std.sys.Stream.Inherit,
                 timeout_ns: 0u64,
             }
-            let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return false }
-            out.status is std.sys.Exit.Code { code: 0u8 }
+            let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return (false, "Could not run 'lms get'.") }
+            if out.status is std.sys.Exit.Code { code: 0u8 } {
+                (true, "")
+            } else {
+                (false, "LM Studio download exited with an error.")
+            }
         },
     }
+}
+
+pub fn run_install(b: Backend, m: ModelSpec) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock } {
+    let (ok, _) = run_install_with_msg(b, m)
+    ok
 }
 
 @derive(std.Json, std.Eq)
@@ -967,21 +1147,45 @@ pub fn json_escape(s: str) -> str {
     try { out.to_str()? } catch { std.Malformed { .. } => "" }
 }
 
-pub fn parse_ollama_chat_reply(body: str) -> std.Option<str> {
+pub fn parse_ollama_chat_reply_result(body: str) -> (bool, str) {
+    // Prefer "message" -> "content" (with "thinking" fallback for reasoning models).
+    if find_json_value_start(body, "message", 0u64) is .Some(msg_pos) {
+        if find_json_value_start(body, "content", msg_pos) is .Some(val_start) {
+            if read_json_string_at(body, val_start) is .Some(content) {
+                if !content.is_empty() {
+                    return (true, content)
+                }
+            }
+        }
+        if find_json_value_start(body, "thinking", msg_pos) is .Some(th_start) {
+            if read_json_string_at(body, th_start) is .Some(thinking) {
+                if !thinking.is_empty() {
+                    return (true, thinking)
+                }
+            }
+        }
+    }
     let err = json_str_field(body, "error")
     if !err.is_empty() {
-        return .Some("Ollama error: $err")
+        return (false, "Ollama error: $err")
     }
-    // Prefer "content" inside the "message" object if present.
-    let search_from: u64 = match find_json_value_start(body, "message", 0u64) {
-        .Some(pos) => pos,
-        .None => 0u64,
+    if find_json_value_start(body, "content", 0u64) is .Some(val_start) {
+        if read_json_string_at(body, val_start) is .Some(content) {
+            return (true, content)
+        }
     }
-    let val_start = match find_json_value_start(body, "content", search_from) {
-        .Some(pos) => pos,
-        .None => return .None,
+    (false, "Could not parse Ollama's reply. Try again or re-check the model.")
+}
+
+pub fn parse_ollama_chat_reply(body: str) -> std.Option<str> {
+    let (ok, text) = parse_ollama_chat_reply_result(body)
+    if ok {
+        .Some(text)
+    } else if text.starts_with("Ollama error: ") {
+        .Some(text)
+    } else {
+        .None
     }
-    read_json_string_at(body, val_start)
 }
 
 fn build_ollama_chat_payload(tag: str, history: std.Vec<ChatMessage>) -> str {
@@ -1005,13 +1209,15 @@ fn build_ollama_chat_payload(tag: str, history: std.Vec<ChatMessage>) -> str {
     try { out.to_str()? } catch { std.Malformed { .. } => "" }
 }
 
-// Sends the conversation to Ollama's local /api/chat endpoint and returns the reply.
-pub fn ollama_chat_reply(tag: str, history: std.Vec<ChatMessage>) -> str needs { std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
-    if !ensure_ollama_running() {
-        return "Could not reach Ollama. Make sure Ollama is installed and try again."
+// Sends the conversation to Ollama's local /api/chat endpoint.
+// Returns (true, reply) on success or (false, error_message) on failure.
+pub fn ollama_chat_reply_result(tag: str, history: std.Vec<ChatMessage>) -> (bool, str) needs { std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    if !ensure_ollama_running_quiet() {
+        return (false, "Could not reach Ollama. Make sure Ollama is installed and try again.")
     }
-    let fd = try { std.sys.Net.connect(ollama_addr(), .None)? } catch {
-        std.sys.IoError { .. } => return "Could not connect to Ollama on 127.0.0.1:11434.",
+    let timeout = std.os.Timespec { sec: 5i64, nsec: 0i64 }
+    let fd = try { std.sys.Net.connect(ollama_addr(), .Some(timeout))? } catch {
+        std.sys.IoError { .. } => return (false, "Could not connect to Ollama on 127.0.0.1:11434."),
     }
     defer std.sys.Net.close_quiet(move fd)
 
@@ -1024,41 +1230,57 @@ pub fn ollama_chat_reply(tag: str, history: std.Vec<ChatMessage>) -> str needs {
         std.sys.IoError { .. } => false,
     }
     if !sent {
-        return "Failed to send message to Ollama."
+        return (false, "Failed to send message to Ollama.")
     }
 
     let chunk = std.bytes.Bytes.with_capacity(4096u64)
     let resp = std.bytes.Bytes.new()
+    let max_bytes: u64 = 16777216u64 // 16 MB cap
+    let read_err = false
     loop {
         chunk.clear()
-        let n = try { std.sys.Net.recv_upto(fd, mut chunk, 4096u64)? } catch { std.sys.IoError { .. } => 0u64 }
+        let n = try {
+            std.sys.Net.recv_upto(fd, mut chunk, 4096u64)?
+        } catch {
+            std.sys.IoError { .. } => {
+                read_err = true
+                0u64
+            },
+        }
         if n == 0u64 {
+            break
+        }
+        if resp.len() + n > max_bytes {
             break
         }
         resp.push_bytes(chunk.view_of())
     }
-    let raw = try { resp.to_str()? } catch { std.Malformed { .. } => return "Received unreadable response from Ollama." }
-    let (headers, raw_body) = match split_http_headers(raw) {
+    if read_err && resp.is_empty() {
+        return (false, "Connection to Ollama dropped while waiting for a reply.")
+    }
+    let (headers, body_bytes) = match split_http_headers_bytes(resp) {
         .Some(pair) => pair,
-        .None => ("", raw.clone()),
+        .None => ("", resp),
     }
-    let body = if is_chunked_headers(headers) {
-        decode_chunked_body(raw_body)
+    let decoded = if is_chunked_headers(headers) {
+        decode_chunked_bytes(body_bytes)
     } else {
-        raw_body
+        body_bytes
     }
+    let body = std.text.from_utf8_lossy(decoded.view_of())
     if !headers.is_empty() && !http_status_is_ok(headers) {
         let err = json_str_field(body, "error")
         if !err.is_empty() {
-            return "Ollama error: $err"
+            return (false, "Ollama error: $err")
         }
-        return "Ollama returned an error response. Make sure this model is downloaded first."
+        return (false, "Ollama returned an error response. Make sure this model is downloaded first.")
     }
-    if parse_ollama_chat_reply(body) is .Some(reply) {
-        reply
-    } else {
-        "Could not parse Ollama's reply. Try again or re-check the model."
-    }
+    parse_ollama_chat_reply_result(body)
+}
+
+pub fn ollama_chat_reply(tag: str, history: std.Vec<ChatMessage>) -> str needs { std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let (_, text) = ollama_chat_reply_result(tag, history)
+    text
 }
 
 pub fn run_model_chat(b: Backend, m: ModelSpec) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock } {
