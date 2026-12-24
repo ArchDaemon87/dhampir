@@ -132,7 +132,10 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
 }
 
 fn asset_content_type(file: str) -> std.Option<str> {
-    if file == "daphne-promo.jpg" || file == "daphne-chibi.jpg" || file == "daphne-icon.jpg" {
+    if file == "daphne-promo.jpg"
+        || file == "daphne-chibi.jpg"
+        || file == "daphne-icon.jpg"
+        || file == "castle-bg.jpg" {
         .Some("image/jpeg")
     } else if file == "dhampir.png"
         || file == "dhampir-icon-transparent.png"
