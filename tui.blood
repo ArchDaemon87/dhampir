@@ -306,10 +306,6 @@ fn insert_unicode_at_cursor(s: str, cursor: u64, cp: u32) -> (str, u64) {
     insert_str_at_cursor(s, cursor, piece)
 }
 
-fn insert_at_cursor(s: str, cursor: u64, ch: u8) -> (str, u64) {
-    insert_unicode_at_cursor(s, cursor, ch.to_u32())
-}
-
 fn sanitize_paste_text(raw: str, allow_newlines: bool) -> str {
     let out = std.bytes.Bytes.with_capacity(raw.len())
     let i: u64 = 0u64
@@ -423,7 +419,7 @@ fn estimate_chat_max_scroll(history: std.Vec<ChatMessage>, waiting_reply: bool, 
     }
 }
 
-fn chat_scrollbar_bounds(term_rows: u16, has_status: bool, waiting_reply: bool) -> (u32, u32) {
+priv fn chat_scrollbar_bounds(term_rows: u16, has_status: bool, waiting_reply: bool) -> (u32, u32) {
     let top: u32 = 9u32
     let r_total = term_rows.to_u32()
     let reserve: u32 = 8u32 + (if has_status { 2u32 } else { 0u32 }) + (if waiting_reply { 4u32 } else { 0u32 })
@@ -431,7 +427,7 @@ fn chat_scrollbar_bounds(term_rows: u16, has_status: bool, waiting_reply: bool) 
     (top, bottom)
 }
 
-fn scroll_offset_for_chat_row(row: u32, term_rows: u16, has_status: bool, waiting_reply: bool, max_scroll: u32) -> u32 {
+priv fn scroll_offset_for_chat_row(row: u32, term_rows: u16, has_status: bool, waiting_reply: bool, max_scroll: u32) -> u32 {
     let (top, bottom) = chat_scrollbar_bounds(term_rows, has_status, waiting_reply)
     if bottom <= top || max_scroll == 0u32 {
         return 0u32
@@ -439,10 +435,6 @@ fn scroll_offset_for_chat_row(row: u32, term_rows: u16, has_status: bool, waitin
     let clamped = if row < top { top } else if row > bottom { bottom } else { row }
     let span = bottom - top
     ((clamped - top) * max_scroll) / span
-}
-
-fn scroll_offset_for_row(row: u32, term_rows: u16, max_scroll: u32) -> u32 {
-    scroll_offset_for_chat_row(row, term_rows, false, false, max_scroll)
 }
 
 fn clamp_scroll(val: u32, max_scroll: u32) -> u32 {
@@ -538,7 +530,12 @@ fn wiki_max_scroll(s: TuiState) -> u32 {
         let line = "  [${c.tok}] (${c.kind}) — ${c.desc}"
         rows = rows + estimate_wrapped_lines(line, wrap_w) + 1u64
     }
-    rows = rows + 24u64
+    // 4 glossary sections: header + wrapped body + gaps (lengths ~140, 210, 205, 245)
+    let g1 = (140u64 + wrap_w - 1u64) / wrap_w
+    let g2 = (210u64 + wrap_w - 1u64) / wrap_w
+    let g3 = (205u64 + wrap_w - 1u64) / wrap_w
+    let g4 = (245u64 + wrap_w - 1u64) / wrap_w
+    rows = rows + 16u64 + g1 + g2 + g3 + g4
     let vh = screen_viewport_rows(s.term_rows, 14u16)
     max_scroll_for(rows.to_u32(), vh)
 }
@@ -1865,9 +1862,15 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                         s.status_msg = if saved_ok { "Saved." } else { "Reply received (could not save to disk)." }
                     }
                 } else {
-                    // Pop the unanswered user message so failed Ollama calls never pollute chat history
+                    // Pop the unanswered user message and restore it into the input bar if empty
                     if !s.chat_history.is_empty() && s.chat_history[s.chat_history.len() - 1u64].role == "user" {
-                        try { let _ = s.chat_history.pop()? } catch { std.NotFound { .. } => () }
+                        let popped: std.Option<ChatMessage> = try { .Some(s.chat_history.pop()?) } catch { std.NotFound { .. } => .None }
+                        if popped is .Some(prev_msg) {
+                            if s.chat_input.trim().is_empty() {
+                                s.chat_input = prev_msg.content
+                                s.chat_cursor = s.chat_input.len()
+                            }
+                        }
                     }
                     let max_s = estimate_chat_max_scroll(s.chat_history, false, s.term_cols, s.term_rows)
                     s.chat_scroll_y = clamp_scroll(s.chat_scroll_y, max_s)
@@ -1989,7 +1992,6 @@ fn ensure_row_visible(cur_scroll: u32, row_top: u32, row_height: u32, vis_rows: 
 }
 
 fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
-    let vis_rows = if s.term_rows > 12u16 { (s.term_rows - 10u16).to_u32() } else { 8u32 }
     match ev {
         terminal.Event.Paste { span } => {
             let start = span.off.to_u64()
@@ -2649,7 +2651,13 @@ fn flush_pending_jobs(mut s: TuiState, req_sink: std.sync.Sink<WorkerJob>) {
             if is_chat {
                 s.waiting_reply = false
                 if !s.chat_history.is_empty() && s.chat_history[s.chat_history.len() - 1u64].role == "user" {
-                    try { let _ = s.chat_history.pop()? } catch { std.NotFound { .. } => () }
+                    let popped: std.Option<ChatMessage> = try { .Some(s.chat_history.pop()?) } catch { std.NotFound { .. } => .None }
+                    if popped is .Some(prev_msg) {
+                        if s.chat_input.trim().is_empty() {
+                            s.chat_input = prev_msg.content
+                            s.chat_cursor = s.chat_input.len()
+                        }
+                    }
                 }
             }
             if is_hf { s.hf_loading = false }
@@ -2933,6 +2941,12 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             } else if saved_sessions.is_empty() {
                 history_idx = 0u64
             }
+            let max_h = if saved_sessions.is_empty() {
+                0u32
+            } else {
+                max_scroll_for((saved_sessions.len() * 3u64 + 2u64).to_u32(), screen_viewport_rows(term_rows, 11u16))
+            }
+            history_scroll_y = clamp_scroll(history_scroll_y, max_h)
             status_msg = if deleted { "Deleted saved chat." } else { "Could not delete saved chat." }
             screen = TuiScreen.History
             continue

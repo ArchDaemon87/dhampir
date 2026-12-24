@@ -592,12 +592,12 @@ pub fn search_models(models: std.Vec<ModelSpec>, query: str) -> std.Vec<ModelSpe
     }
     for m in models {
         let cat = category_name(m.category)
-        let all_match = true
-        for w in words {
+        let all_match = for w in words {
             if !model_matches_word(m, cat, w) {
-                all_match = false
-                break
+                break false
             }
+        } else {
+            true
         }
         if all_match {
             out.push(clone_model(m))

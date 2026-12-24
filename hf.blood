@@ -886,7 +886,7 @@ pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
             if size_bytes == 0u64 {
                 // Fallback to nested `lfs.size` when top-level `size` is absent or 0
                 if find_top_level_json_value(obj, "lfs") is .Some(lfs_pos) {
-                    size_bytes = json_u64_field(obj[lfs_pos..obj.len()].clone(), "size")
+                    size_bytes = top_json_u64(obj[lfs_pos..obj.len()].clone(), "size")
                 }
             }
             if size_bytes > 50000000u64 {

@@ -13,6 +13,7 @@ pub fn backend_name(b: Backend) -> str {
     }
 }
 
+@derive(Copy)
 pub struct BackendStatus {
     ollama_installed: bool,
     lmstudio_installed: bool,
@@ -763,14 +764,6 @@ pub fn decode_chunked_bytes(body: std.bytes.Bytes) -> std.bytes.Bytes {
     out
 }
 
-// Decodes an HTTP/1.1 Transfer-Encoding: chunked body cleanly.
-pub fn decode_chunked_body(body: str) -> str {
-    let raw = std.bytes.Bytes.with_capacity(body.len())
-    raw.push_str(body)
-    let decoded = decode_chunked_bytes(raw)
-    std.text.from_utf8_lossy(decoded.view_of())
-}
-
 fn find_byte_in(b: std.bytes.Bytes, needle: u8) -> std.Option<u64> {
     let v = b.view_of()
     let i: u64 = 0u64
@@ -891,7 +884,7 @@ fn safe_pct(completed: u64, total: u64) -> u64 {
     }
 }
 
-fn handle_pull_json_line(
+priv fn handle_pull_json_line(
     raw_line: str,
     mut last_pct: u64,
     mut active_digest: str,

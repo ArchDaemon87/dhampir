@@ -166,8 +166,9 @@ test "ollama chat json escape unicode and chunked decoding" {
     let (ok, reply) = parse_ollama_chat_reply_result(body)
     assert ok && reply == "Hi <world>!\nHow can I help?"
 
-    let chunked = "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
-    assert decode_chunked_body(chunked) == "hello world"
+    let chunked_buf = std.bytes.Bytes.new()
+    chunked_buf.push_str("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
+    assert std.text.from_utf8_lossy(decode_chunked_bytes(chunked_buf).view_of()) == "hello world"
 }
 
 test "tui key helpers allow shift capitals and space" {
@@ -182,7 +183,7 @@ test "tui key helpers allow shift capitals and space" {
 }
 
 test "chat cursor insert and delete editing" {
-    let (s1, p1) = insert_at_cursor("hllo", 1u64, 101u8) // insert 'e'
+    let (s1, p1) = insert_unicode_at_cursor("hllo", 1u64, 101u32) // insert 'e'
     assert s1 == "hello" && p1 == 2u64
     let (s2, p2) = delete_before_cursor("heello", 3u64)
     assert s2 == "hello" && p2 == 2u64
@@ -194,8 +195,8 @@ test "chat cursor insert and delete editing" {
 test "chat scroll estimation and scrollbar drag math" {
     assert estimate_wrapped_lines("short", 40u64) == 1u64
     assert estimate_wrapped_lines("line1\nline2\nline3", 40u64) == 3u64
-    assert scroll_offset_for_row(4u32, 30u16, 40u32) == 0u32
-    assert scroll_offset_for_row(25u32, 30u16, 40u32) == 40u32
+    assert scroll_offset_for_chat_row(4u32, 30u16, false, false, 40u32) == 0u32
+    assert scroll_offset_for_chat_row(25u32, 30u16, false, false, 40u32) == 40u32
     assert clamp_scroll(100u32, 40u32) == 40u32
 }
 
@@ -426,7 +427,9 @@ test "loop 1 regressions: byte-safe chunked UTF-8, strict HTTP status, safe_pct 
     assert std.text.from_utf8_lossy(decoded.view_of()) == "😀"
 
     // Overflowing chunk length must not trap
-    assert decode_chunked_body("ffffffffffffffffffff\r\nhello\r\n") == ""
+    let ovf_buf = std.bytes.Bytes.new()
+    ovf_buf.push_str("ffffffffffffffffffff\r\nhello\r\n")
+    assert std.text.from_utf8_lossy(decode_chunked_bytes(ovf_buf).view_of()) == ""
 
     assert http_status_is_ok("HTTP/1.1 200 OK\r\nContent-Type: application/json")
     assert !http_status_is_ok("HTTP/1.1 500 Error 2004\r\n")

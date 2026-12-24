@@ -9,7 +9,7 @@ pub struct WebHardware {
     unified_memory: bool,
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct WebBackends {
     ollama_installed: bool,
     lmstudio_installed: bool,
@@ -626,11 +626,16 @@ pub fn run_web(port: u16) -> u8 needs { HardwareProbe, std.sys.Process, std.sys.
             true
         } catch {
             std.sys.IoError { .. } => {
-                say("Could not start web server on port $port (is it already in use?).")
+                say_err("Could not start web server on port $port (is it already in use?).")
                 false
             },
-            _ => {
-                say("Internal route configuration error.")
+            http.RouteConflict.Duplicate { .. }
+            | http.RouteConflict.AmbiguousParam { .. }
+            | http.RouteConflict.AmbiguousAffix { .. }
+            | http.RouteConflict.DuplicateRouteId { .. }
+            | http.RouteConflict.InvalidPattern { .. }
+            | http.RouteConflict.BacktrackLimitExceeded { .. } => {
+                say_err("Internal route configuration error.")
                 false
             },
         }
