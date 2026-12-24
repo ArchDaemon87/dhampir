@@ -60,3 +60,4 @@ Meet **Daphne**, Dhampir's friendly half-vampire mascot:
 - Terminal ASCII art: [`assets/daphne-ascii.txt`](assets/daphne-ascii.txt)
 - App icon (512×512 PNG & JPEG): [`assets/dhampir.png`](assets/dhampir.png) / [`assets/daphne-icon.jpg`](assets/daphne-icon.jpg)
 - Transparent cutout icon (1024×1024 & 512×512 PNG): [`assets/dhampir-icon-transparent.png`](assets/dhampir-icon-transparent.png) / [`assets/dhampir-icon-transparent-512.png`](assets/dhampir-icon-transparent-512.png)
+- Web UI icon (gothic stained-glass arch, 512×512 transparent PNG & JPEG): [`assets/dhampir-web-icon-512.png`](assets/dhampir-web-icon-512.png) / [`assets/dhampir-web-icon.jpg`](assets/dhampir-web-icon.jpg)

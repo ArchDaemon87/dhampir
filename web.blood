@@ -135,11 +135,13 @@ fn asset_content_type(file: str) -> std.Option<str> {
     if file == "daphne-promo.jpg"
         || file == "daphne-chibi.jpg"
         || file == "daphne-icon.jpg"
+        || file == "dhampir-web-icon.jpg"
         || file == "castle-bg.jpg" {
         .Some("image/jpeg")
     } else if file == "dhampir.png"
         || file == "dhampir-icon-transparent.png"
         || file == "dhampir-icon-transparent-512.png"
+        || file == "dhampir-web-icon-512.png"
         || file == "daphne-chibi-idle.png"
         || file == "daphne-chibi-thinking.png"
         || file == "daphne-chibi-bloodbag.png" {
