@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dhampir Web
+Comment=Plain-English local AI model finder, installer, and chat (Web UI)
+Exec=dhampir web
+Icon=dhampir-web
+Terminal=false
+Categories=Utility;
+Keywords=ai;llm;ollama;lmstudio;huggingface;local;chat;models;web;
+StartupWMClass=dhampir-web

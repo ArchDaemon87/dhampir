@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+if [ ! -d "$root/.blood/pkgs" ]; then
+  blood pkg fetch
+fi
+
+blood check
+blood test
+"$root/bin/build"
+"$root/build/dhampir" --version

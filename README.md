@@ -10,7 +10,7 @@ A friendly, plain-English local AI model finder, installer, and chat app for **O
 
 ## Features
 
-Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) share full feature parity and the exact same local data (`$XDG_DATA_HOME/dhampir/`):
+Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) share full feature parity and the same local data (`$XDG_DATA_HOME/dhampir/`):
 
 1. **Models (Installed & Ready to Install)**
    - Automatically detects CPU cores, system RAM, NVIDIA (`nvidia-smi`), AMD ROCm (`rocm-smi`), and Linux sysfs DRM VRAM, then rates every model (`GREAT FIT`, `GOOD FIT`, `TIGHT FIT`, `TOO LARGE`) with a plain-English explanation of *why*.
@@ -18,7 +18,7 @@ Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) sh
    - Live detection of models already installed in **Ollama** (`/api/tags`) and **LM Studio / Hermes** (`~/.lmstudio/models/`).
 2. **Built-in Chat with Per-Chat Personalities**
    - Auto-starts `ollama serve` in the background when needed and streams downloads with a crimson-rose **Dhampir progress bar** and percentage.
-   - Choose a conversation style per chat from **20 personality presets** (including Default, Helpful, Concise, Blunt, Technical, Creative, Teacher, Kawaii, Catgirl, Flirty, Tsundere, Sardonic, Lover, Pirate, Shakespeare, Surfer, Noir, Uwu, Philosopher, and Hype).
+   - Choose a conversation style per chat from **20 personality presets** (Default, Helpful, Concise, Blunt, Technical, Creative, Teacher, Kawaii, Catgirl, Flirty, Tsundere, Sardonic, Lover, Pirate, Shakespeare, Surfer, Noir, Uwu, Philosopher, and Hype).
    - Full cursor editing, bracketed paste, Unicode input, and smooth scrolling (mouse wheel, `PgUp`/`PgDn`, scrollbar drag).
 3. **Saved Chats (`History`)**
    - Conversations auto-save atomically to `$XDG_DATA_HOME/dhampir/chats/` with their chosen personality and can be resumed or deleted from either the TUI or the Web UI.
@@ -33,51 +33,54 @@ Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) sh
 8. **Gothic Castle Web UI & Desktop-Pet Daphne**
    - `dhampir web` opens a gothic library web app with **Chibi Daphne** watching your chat — idling with cute reactions, thinking with thought bubbles while your model responds, and sipping from a blood bag while models download.
 
+## Keyboard
+
+| Key | Action |
+| --- | --- |
+| `c` / `h` / `f` / `w` / `p` / `?` | Switch to Chat, History, HF Hub, Will it run?, Personality, or Wiki |
+| `r` / `q` | Rescan hardware / quit |
+| `j` / `k` or `Up` / `Down` | Move selection or scroll |
+| `0`–`5` | Filter Models by category |
+| `/` | Search models, HF Hub, link checker, or Wiki decoder |
+| `Enter` | Install & chat, resume saved chat, inspect link, or send message |
+| `Ctrl+P` / `Ctrl+Shift+P` | Cycle chat personality preset |
+| `Ctrl+U` | Clear search or chat input |
+| `Left` / `Right` / `Home` / `End` / `Delete` | Edit chat input at cursor |
+| `PgUp` / `PgDn` / Mouse wheel | Scroll chat, details, or Wiki |
+| `d` | Delete selected saved chat (History) |
+| `e` / `t` / `x` | Edit `SOUL.md`, load starter template, or clear (Personality) |
+| `Esc` | Back / save `SOUL.md` |
+
+## Use
+
+```sh
+dhampir                           # Interactive 7-screen TUI
+dhampir web [--port 7865]         # Local Gothic Castle Web UI
+dhampir scan                      # Scan hardware and show top picks
+dhampir browse [category]         # Browse all models or a category
+dhampir search <query>            # Multi-keyword catalog search
+dhampir info <model-id>           # Plain-English card & fit explanation
+dhampir install <model-id>        # Download & install (--ollama|--lmstudio|--dry-run)
+dhampir run <model-id>            # Chat with an installed model
+dhampir --version                 # Show version
+```
+
+Desktop launcher entries and icons for Omarchy live in [`share/`](share/).
+
 ## Requirements
 
-- [Blood](https://github.com/anomalyco/blood) (`0.0.21+`)
+- [Blood](https://github.com/anomalyco/blood) (`0.0.21`)
 - Clang 16+
 - Linux x86-64 or arm64 (Omarchy primary target)
 - `curl` (for live Hugging Face Hub lookups)
 - [Ollama](https://ollama.com) (recommended default backend) and/or [LM Studio](https://lmstudio.ai) CLI (`lms`)
 
-## Build & Run
+## Build
 
-```bash
-blood pkg fetch
-blood check
-blood test
-blood build dhampir.main -o ./dhampir
-
-# Launch the interactive TUI
-./dhampir
-
-# Launch the local Gothic Castle Web UI (default port 7865)
-./dhampir web
-./dhampir web --port 8080
+```sh
+bin/build      # build/dhampir
+bin/test       # blood check, blood test, and build verification
 ```
-
-## CLI Subcommands
-
-- `dhampir` / `dhampir tui` — Launch the 7-screen interactive TUI
-- `dhampir web [--port PORT]` — Launch the local web UI and open your browser
-- `dhampir scan` — Scan hardware and show top model picks
-- `dhampir browse [category]` (alias: `list`) — Browse all models or filter by `coding`, `research`, `companion`, `math`, `general`
-- `dhampir search <query>` — Multi-keyword search across names, goals, creators, and countries
-- `dhampir info <model-id>` (alias: `show`) — Plain-English card & fit explanation
-- `dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]` — Download & install a model
-- `dhampir run <model-id> [--ollama|--lmstudio]` (alias: `chat`) — Start chatting with a model
-- `dhampir --version` / `dhampir help` — Version and help text
-
-## TUI Controls
-
-- **Top navigation:** Click any tab or press `c` (Chat), `h` (History), `f` (HF Hub), `w` (Will it run?), `p` (Personality), `?` (Wiki), `r` (Rescan), `q` (Quit)
-- **Models:** `j`/`k` or Arrows to move · `0`–`5` category filter · `/` search (`Ctrl+U` clear) · `Enter` install & chat (or chat now) · Mouse wheel scrolls list or detail pane
-- **Chat:** `Enter` send · `Ctrl+P` / `Ctrl+Shift+P` cycle chat personality · `Ctrl+U` clear · `Left`/`Right`/`Home`/`End`/`Delete` edit · Bracketed paste · Mouse wheel / `PgUp`/`PgDn` / drag scrollbar
-- **History:** `j`/`k` move · `Enter` resume · `d` delete · `Esc` back
-- **HF Hub & Will it run?:** `/` search or paste link · `j`/`k` move · `Enter` inspect / install standalone GGUF
-- **Personality:** `j`/`k` move · `Enter` set default style · `e` edit `SOUL.md` (`Esc` saves) · `t` starter template · `x` clear
-- **Wiki:** `/` decode any model name · `1`–`4` examples · `j`/`k` or wheel scroll
 
 ## Built with Blood
 
@@ -89,5 +92,8 @@ Meet **Daphne**, Dhampir's friendly half-vampire mascot:
 - Promotional illustration: [`assets/daphne-promo.jpg`](assets/daphne-promo.jpg)
 - Chibi sprites (idle / thinking / blood bag): [`assets/daphne-chibi-idle.png`](assets/daphne-chibi-idle.png), [`assets/daphne-chibi-thinking.png`](assets/daphne-chibi-thinking.png), [`assets/daphne-chibi-bloodbag.png`](assets/daphne-chibi-bloodbag.png)
 - Gothic library backdrop: [`assets/castle-bg.jpg`](assets/castle-bg.jpg)
-- TUI & transparent app icons: [`assets/dhampir.png`](assets/dhampir.png), [`assets/dhampir-icon-transparent-512.png`](assets/dhampir-icon-transparent-512.png)
-- Web UI icon (gothic stained-glass arch): [`assets/dhampir-web-icon-512.png`](assets/dhampir-web-icon-512.png)
+- App launcher icons: [`share/dhampir.png`](share/dhampir.png), [`share/dhampir-web.png`](share/dhampir-web.png)
+
+## License
+
+MIT.

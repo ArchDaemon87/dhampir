@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+mkdir -p "$root/build"
+
+# Fetch locked Blood packages only when the local package cache is missing.
+if [ ! -d "$root/.blood/pkgs" ]; then
+  blood pkg fetch
+fi
+
+blood build dhampir.main -o "$root/build/dhampir"

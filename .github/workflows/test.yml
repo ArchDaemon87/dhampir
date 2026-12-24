@@ -1,0 +1,45 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    # Dhampir targets Omarchy (Arch Linux), so CI builds and tests in an Arch container.
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Arch toolchain dependencies
+        run: pacman -Syu --noconfirm --needed git clang curl tar gzip ca-certificates
+
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood compiler (v0.0.21)
+        run: |
+          mkdir -p /opt/blood
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          echo "d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c  /tmp/blood.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/blood.tar.gz -C /opt/blood
+          rm -f /tmp/blood.tar.gz
+          blood_bin="$(find /opt/blood -maxdepth 2 -name blood -type f | head -n 1)"
+          ln -sf "$blood_bin" /usr/local/bin/blood
+          blood --version
+
+      - name: Set up a non-root user and UTF-8 locale
+        run: |
+          useradd -m tester
+          chown -R tester .
+          sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+          locale-gen
+
+      - name: Fetch Blood packages, check, test, and build
+        run: su tester -c 'LANG=en_US.UTF-8 bin/test'

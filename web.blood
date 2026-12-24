@@ -165,11 +165,17 @@ fn resolve_asset_bytes(file: str) -> std.Option<std.Vec<u8>> needs { std.sys.Fs,
     if r2 is .Some(b) {
         return .Some(b)
     }
+    // System-wide Omarchy / Arch package install path.
+    let p3 = "/usr/share/dhampir/assets/$file"
+    let r3: std.Option<std.Vec<u8>> = try { .Some(std.sys.Fs.read(p3)?) } catch { std.sys.IoError { .. } => .None }
+    if r3 is .Some(b) {
+        return .Some(b)
+    }
     if std.sys.Env.var("HOME") is .Some(home) {
         if !home.is_empty() {
-            let p3 = "$home/Work/dhampir/assets/$file"
-            let r3: std.Option<std.Vec<u8>> = try { .Some(std.sys.Fs.read(p3)?) } catch { std.sys.IoError { .. } => .None }
-            if r3 is .Some(b) {
+            let p4 = "$home/Work/dhampir/assets/$file"
+            let r4: std.Option<std.Vec<u8>> = try { .Some(std.sys.Fs.read(p4)?) } catch { std.sys.IoError { .. } => .None }
+            if r4 is .Some(b) {
                 return .Some(b)
             }
         }
