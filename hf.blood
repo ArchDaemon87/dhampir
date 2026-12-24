@@ -1,0 +1,732 @@
+namespace dhampir
+
+@derive(std.Eq)
+pub struct NameChip {
+    tok: str,
+    kind: str,
+    desc: str,
+}
+
+@derive(std.Eq)
+pub struct HfSearchItem {
+    id: str,
+    downloads: u64,
+    likes: u64,
+}
+
+@derive(std.Eq)
+pub struct HfFile {
+    filename: str,
+    size_bytes: u64,
+    quant: str,
+    is_vision: bool,
+    is_draft: bool,
+    shard_idx: u64,
+    shard_total: u64,
+}
+
+@derive(std.Eq)
+pub struct HfRepoReport {
+    repo: str,
+    files: std.Vec<HfFile>,
+    fit_verdict: str,
+    fit_tier: FitTier,
+    fit_reason: str,
+    summary: str,
+}
+
+pub fn clone_hf_file(f: HfFile) -> HfFile {
+    HfFile {
+        filename: f.filename.clone(),
+        size_bytes: f.size_bytes,
+        quant: f.quant.clone(),
+        is_vision: f.is_vision,
+        is_draft: f.is_draft,
+        shard_idx: f.shard_idx,
+        shard_total: f.shard_total,
+    }
+}
+
+pub fn clone_hf_search_items(items: std.Vec<HfSearchItem>) -> std.Vec<HfSearchItem> {
+    let out = std.Vec.new<HfSearchItem>()
+    for it in items {
+        out.push(HfSearchItem {
+            id: it.id.clone(),
+            downloads: it.downloads,
+            likes: it.likes,
+        })
+    }
+    out
+}
+
+pub fn clone_hf_report(r: HfRepoReport) -> HfRepoReport {
+    let fs = std.Vec.new<HfFile>()
+    for f in r.files {
+        fs.push(clone_hf_file(f))
+    }
+    HfRepoReport {
+        repo: r.repo.clone(),
+        files: fs,
+        fit_verdict: r.fit_verdict.clone(),
+        fit_tier: r.fit_tier,
+        fit_reason: r.fit_reason.clone(),
+        summary: r.summary.clone(),
+    }
+}
+
+pub fn sanitize_hf_query(q: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = q.len()
+    while i < n {
+        let b = q.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8
+        if ok {
+            out.push_byte(b)
+        } else if b == 32u8 {
+            out.push_str("%20")
+        }
+        i = i + 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn sanitize_hf_repo(raw: str) -> str {
+    let s = raw.trim().replace("%2F", "/").replace("%2f", "/")
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = s.len()
+    let slashes: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8 || b == 47u8
+        if ok {
+            if b == 47u8 {
+                slashes = slashes + 1u64
+                if slashes > 1u64 {
+                    break
+                }
+            }
+            out.push_byte(b)
+        }
+        i = i + 1u64
+    }
+    let clean = try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    if clean.contains("..") || !clean.contains("/") || clean.starts_with("/") || clean.ends_with("/") {
+        ""
+    } else {
+        clean
+    }
+}
+
+pub fn sanitize_hf_tag(raw: str) -> str {
+    let s = raw.trim()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8
+        if ok {
+            out.push_byte(b)
+        }
+        i = i + 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn extract_hf_repo_from_input(raw: str) -> str {
+    let s = raw.trim()
+    let lower = to_ascii_lower(s)
+    let marker = "huggingface.co/"
+    let idx: std.Option<u64> = try { .Some(lower.find(marker)?) } catch { std.NotFound { .. } => .None }
+    let tail = match idx {
+        .Some(pos) => s[pos + marker.len()..s.len()].clone(),
+        .None => {
+            let hfco = "hf.co/"
+            let idx2: std.Option<u64> = try { .Some(lower.find(hfco)?) } catch { std.NotFound { .. } => .None }
+            match idx2 {
+                .Some(p2) => s[p2 + hfco.len()..s.len()].clone(),
+                .None => s.clone(),
+            }
+        },
+    }
+    // Strip query/fragment or :quant suffix
+    let cut = tail.len()
+    let i: u64 = 0u64
+    while i < cut {
+        let b = tail.byte(i)
+        if b == 63u8 || b == 35u8 || b == 58u8 { // '?', '#', ':'
+            cut = i
+            break
+        }
+        i = i + 1u64
+    }
+    sanitize_hf_repo(tail[0u64..cut].clone())
+}
+
+fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn is_all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i: u64 = 0u64
+    while i < s.len() {
+        if !is_ascii_digit(s.byte(i)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+fn is_param_size_tok(lo: str) -> bool {
+    let n = lo.len()
+    if n < 2u64 || lo.byte(n - 1u64) != 98u8 { // 'b'
+        return false
+    }
+    let saw_digit = false
+    let i: u64 = 0u64
+    while i < n - 1u64 {
+        let b = lo.byte(i)
+        if is_ascii_digit(b) {
+            saw_digit = true
+        } else if b != 46u8 { // '.'
+            return false
+        }
+        i = i + 1u64
+    }
+    saw_digit
+}
+
+fn is_active_moe_tok(lo: str) -> bool {
+    let n = lo.len()
+    if n < 3u64 || lo.byte(0u64) != 97u8 { // 'a'
+        return false
+    }
+    is_param_size_tok(lo[1u64..n].clone())
+}
+
+fn is_quant_tok(lo: str) -> bool {
+    if lo == "f16" || lo == "bf16" || lo == "ud" || lo == "gsq" || lo == "rco" || lo == "mxfp4"
+        || lo == "k" || lo == "m" || lo == "s" || lo == "xs" || lo == "xxs" || lo == "l" {
+        return true
+    }
+    if lo.len() >= 2u64 && lo.byte(0u64) == 113u8 && is_ascii_digit(lo.byte(1u64)) { // q\d
+        return true
+    }
+    if lo.len() >= 3u64 && lo.byte(0u64) == 105u8 && lo.byte(1u64) == 113u8 && is_ascii_digit(lo.byte(2u64)) { // iq\d
+        return true
+    }
+    false
+}
+
+fn is_version_tok(lo: str) -> bool {
+    if lo.is_empty() || lo.len() > 4u64 { return false }
+    let start: u64 = if lo.byte(0u64) == 118u8 { 1u64 } else { 0u64 } // optional 'v'
+    if start >= lo.len() { return false }
+    let saw_digit = false
+    let i = start
+    while i < lo.len() {
+        let b = lo.byte(i)
+        if is_ascii_digit(b) {
+            saw_digit = true
+        } else if b != 46u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    saw_digit
+}
+
+fn split_name_tokens(raw: str) -> std.Vec<str> {
+    // Only take the model name part after the last '/'
+    let s = raw.trim()
+    let last_slash: std.Option<u64> = .None
+    let idx: u64 = 0u64
+    while idx < s.len() {
+        if s.byte(idx) == 47u8 {
+            last_slash = .Some(idx)
+        }
+        idx = idx + 1u64
+    }
+    let tail = match last_slash {
+        .Some(p) => s[p + 1u64..s.len()].clone(),
+        .None => s.clone(),
+    }
+    let out = std.Vec.new<str>()
+    let cur = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < tail.len() {
+        let b = tail.byte(i)
+        let sep = b == 45u8 || b == 95u8 || b == 46u8 || b == 32u8 || b == 58u8 // - _ . space :
+        if sep {
+            if !cur.is_empty() {
+                let tok = try { cur.to_str()? } catch { std.Malformed { .. } => "" }
+                if !tok.is_empty() { out.push(tok) }
+                cur.clear()
+            }
+        } else {
+            cur.push_byte(b)
+        }
+        i = i + 1u64
+    }
+    if !cur.is_empty() {
+        let tok = try { cur.to_str()? } catch { std.Malformed { .. } => "" }
+        if !tok.is_empty() { out.push(tok) }
+    }
+    out
+}
+
+pub fn decode_model_name(raw: str) -> std.Vec<NameChip> {
+    let tokens = split_name_tokens(raw)
+    let out = std.Vec.new<NameChip>()
+    for tok in tokens {
+        let lo = to_ascii_lower(tok)
+        if lo == "gemma" {
+            out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Google's open-weight model family (United States)." })
+        } else if lo == "llama" {
+            out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Meta's open-weight model family (United States)." })
+        } else if lo == "qwen" || lo.starts_with("qwen") {
+            out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Alibaba Cloud's Qwen family (China), great for coding & general tasks." })
+        } else if lo == "mistral" || lo == "ministral" {
+            out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Mistral AI's model family (France)." })
+        } else if lo == "mn" {
+            out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Short for Mistral Nemo — a popular 12B base model from France." })
+        } else if lo == "deepseek" {
+            out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "DeepSeek's model family (China), known for reasoning and speed." })
+        } else if lo == "inkling" {
+            out.push(NameChip { tok: tok.clone(), kind: "Family", desc: "Community/open model series tuned for compact everyday use." })
+        } else if is_param_size_tok(lo) {
+            let num = tok[0u64..tok.len() - 1u64].clone()
+            out.push(NameChip { tok: tok.clone(), kind: "Size", desc: "About $num billion parameters — bigger means smarter, but needs more memory." })
+        } else if is_active_moe_tok(lo) {
+            let num = tok[1u64..tok.len() - 1u64].clone()
+            out.push(NameChip { tok: tok.clone(), kind: "Active Size (MoE)", desc: "Only ${num}B wakes up per word! Much faster than its total size suggests." })
+        } else if lo == "it" || lo == "instruct" {
+            out.push(NameChip { tok: tok.clone(), kind: "Chat Tuning", desc: "Instruction-tuned to follow directions and hold a helpful conversation." })
+        } else if lo == "heretic" || lo == "abliterated" || lo == "uncensored" || lo == "unbound" {
+            out.push(NameChip { tok: tok.clone(), kind: "Community Edit", desc: "Edited to reduce unnecessary refusals for open-ended writing and roleplay." })
+        } else if lo == "gguf" {
+            out.push(NameChip { tok: tok.clone(), kind: "Format", desc: "Standard single-file format for Ollama, LM Studio, and llama.cpp." })
+        } else if lo == "coder" || lo == "code" {
+            out.push(NameChip { tok: tok.clone(), kind: "Specialty", desc: "Specifically trained for writing, fixing, and explaining code." })
+        } else if lo == "r1" || lo == "thinking" {
+            out.push(NameChip { tok: tok.clone(), kind: "Reasoning", desc: "Thinks step-by-step before replying — great for math, logic, and puzzles." })
+        } else if lo == "distill" {
+            out.push(NameChip { tok: tok.clone(), kind: "Compression", desc: "A smaller model trained to imitate a much larger teacher model." })
+        } else if lo == "flash" || lo == "mini" || lo == "nano" || lo == "next" {
+            out.push(NameChip { tok: tok.clone(), kind: "Variant", desc: "Faster, lighter, or preview variant built for quick responses." })
+        } else if lo == "lora" {
+            out.push(NameChip { tok: tok.clone(), kind: "Adapter", desc: "A lightweight fine-tune layer merged onto a base model." })
+        } else if is_quant_tok(lo) {
+            out.push(NameChip { tok: tok.clone(), kind: "Compression", desc: "Quantization setting balancing download size, memory, and quality." })
+        } else if tok.len() == 4u64 && is_all_digits(tok) {
+            out.push(NameChip { tok: tok.clone(), kind: "Date Stamp", desc: "Release date code ($tok) — usually Year/Month or Month/Day." })
+        } else if is_version_tok(lo) {
+            out.push(NameChip { tok: tok.clone(), kind: "Version", desc: "Generation or version number ($tok) of this model family." })
+        } else {
+            out.push(NameChip { tok: tok.clone(), kind: "Name / Tag", desc: "Specific tune, merge, or edition name chosen by the creator." })
+        }
+    }
+    out
+}
+
+pub fn summarize_from_name(repo_id: str) -> str {
+    let chips = decode_model_name(repo_id)
+    let parts = std.Vec.new<str>()
+    let fam = ""
+    let sz = ""
+    let act = ""
+    let spec = ""
+    for c in chips {
+        if fam.is_empty() && c.kind == "Family" { fam = c.desc.clone() }
+        if sz.is_empty() && c.kind == "Size" { sz = c.tok.clone() }
+        if act.is_empty() && c.kind == "Active Size (MoE)" { act = c.tok.clone() }
+        if spec.is_empty() && (c.kind == "Specialty" || c.kind == "Reasoning" || c.kind == "Community Edit") {
+            spec = c.desc.clone()
+        }
+    }
+    if !fam.is_empty() { parts.push(fam) }
+    if !sz.is_empty() {
+        if !act.is_empty() {
+            let active_num = act[1u64..act.len()].clone()
+            parts.push("$sz total ($active_num active per word).")
+        } else {
+            parts.push("$sz parameters.")
+        }
+    }
+    if !spec.is_empty() { parts.push(spec) }
+    if parts.is_empty() {
+        "Community GGUF model hosted on Hugging Face Hub."
+    } else {
+        std.text.join(parts, " ")
+    }
+}
+
+pub fn evaluate_hf_file_fit(hw: HardwareProfile, size_bytes: u64) -> (FitTier, str, str) {
+    let gb_str = format_bytes_gb(size_bytes)
+    let file_mb = size_bytes / 1048576u64
+    let need_mb = (file_mb * 118u64) / 100u64 + 600u64
+    let vram = if hw.unified_memory { (hw.ram_mb * 3u64) / 4u64 } else { hw.vram_mb }
+    let v_str = format_mem_gb(vram)
+    let r_str = format_mem_gb(hw.ram_mb)
+    if vram > 0u64 && vram >= need_mb + 1500u64 {
+        let mode = if hw.unified_memory { "Unified Memory" } else { "Full GPU" }
+        return (FitTier.GreatFit, mode, "Fits comfortably inside your $v_str usable memory (~$gb_str file) with headroom for fast replies.")
+    }
+    if vram > 0u64 && vram >= need_mb {
+        let mode = if hw.unified_memory { "Unified Memory" } else { "Full GPU" }
+        return (FitTier.GoodFit, mode, "Fits inside your $v_str usable memory (~$gb_str file). Close heavy apps for best speed.")
+    }
+    if !hw.unified_memory && vram > 0u64 && hw.ram_mb >= need_mb {
+        return (FitTier.TightFit, "GPU + CPU split", "Bigger than your $v_str VRAM alone, so it will spill into your $r_str RAM. Usable, just slower.")
+    }
+    if vram == 0u64 && hw.ram_mb >= need_mb + 4096u64 {
+        return (FitTier.GoodFit, "CPU / System RAM", "Fits comfortably in your $r_str RAM (~$gb_str file).")
+    }
+    if hw.ram_mb >= need_mb {
+        return (FitTier.TightFit, "CPU / System RAM", "Fits in your $r_str RAM, though multitasking may feel sluggish.")
+    }
+    (FitTier.TooLarge, "Not recommended", "Needs more memory than this machine has ($r_str RAM, $v_str VRAM). Try a smaller quant or model.")
+}
+
+pub fn estimate_hf_name_fit(hw: HardwareProfile, repo_id: str) -> std.Option<(FitTier, str, u64)> {
+    let tokens = split_name_tokens(repo_id)
+    let lo_repo = to_ascii_lower(repo_id)
+    let is_q3 = lo_repo.contains("iq3") || lo_repo.contains("q3")
+    for tok in tokens {
+        let lo = to_ascii_lower(tok)
+        if is_param_size_tok(lo) {
+            let num_s = lo[0u64..lo.len() - 1u64].clone()
+            // Parse integer/tenths billions safely
+            let dot: std.Option<u64> = try { .Some(num_s.find(".")?) } catch { std.NotFound { .. } => .None }
+            let tenths: u64 = match dot {
+                .Some(dp) => {
+                    let w = try { std.num.parse_u64(num_s[0u64..dp].clone())? } catch {
+                        std.Malformed { .. } => 0u64,
+                        std.Overflow { .. } => 0u64,
+                    }
+                    let frac_s = num_s[dp + 1u64..num_s.len()].clone()
+                    let f = if frac_s.len() > 0u64 && is_ascii_digit(frac_s.byte(0u64)) {
+                        (frac_s.byte(0u64) - 48u8).to_u64()
+                    } else {
+                        0u64
+                    }
+                    w * 10u64 + f
+                },
+                .None => {
+                    let w = try { std.num.parse_u64(num_s)? } catch {
+                        std.Malformed { .. } => 0u64,
+                        std.Overflow { .. } => 0u64,
+                    }
+                    w * 10u64
+                },
+            }
+            if tenths == 0u64 {
+                continue
+            }
+            // ~0.52 GB/B for Q3, ~0.68 GB/B for Q4
+            let mult: u64 = if is_q3 { 52u64 } else { 68u64 }
+            let est_bytes = (tenths * mult * 1073741824u64) / 1000u64
+            let (tier, mode, _) = evaluate_hf_file_fit(hw, est_bytes)
+            return .Some((tier, mode, est_bytes))
+        }
+    }
+    .None
+}
+
+pub fn hf_fetch_search_raw(query: str) -> std.Option<str> needs { std.sys.Process } {
+    let q = sanitize_hf_query(query)
+    let url = if q.is_empty() {
+        "https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=12"
+    } else {
+        "https://huggingface.co/api/models?search=$q&filter=gguf&sort=downloads&direction=-1&limit=12"
+    }
+    let args = std.Vec.new<str>()
+    args.push("-fsSL")
+    args.push("--max-time")
+    args.push("10")
+    args.push(url)
+    let cmd = std.sys.Command {
+        program: "curl",
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 12000000000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .None }
+    if out.timed_out || !(out.status is std.sys.Exit.Code { code: 0u8 }) {
+        return .None
+    }
+    let trimmed = out.stdout.trim()
+    if trimmed.starts_with("[") { .Some(trimmed) } else { .None }
+}
+
+pub fn hf_fetch_repo_raw(repo: str) -> std.Option<str> needs { std.sys.Process } {
+    let clean = sanitize_hf_repo(repo)
+    if clean.is_empty() { return .None }
+    let url = "https://huggingface.co/api/models/$clean?blobs=true"
+    let args = std.Vec.new<str>()
+    args.push("-fsSL")
+    args.push("--max-time")
+    args.push("10")
+    args.push(url)
+    let cmd = std.sys.Command {
+        program: "curl",
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 12000000000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .None }
+    if out.timed_out || !(out.status is std.sys.Exit.Code { code: 0u8 }) {
+        return .None
+    }
+    let trimmed = out.stdout.trim()
+    if trimmed.starts_with("{") { .Some(trimmed) } else { .None }
+}
+
+pub fn parse_hf_search_json(raw: str) -> std.Vec<HfSearchItem> {
+    let out = std.Vec.new<HfSearchItem>()
+    let cursor: u64 = 0u64
+    let n = raw.len()
+    while cursor < n && out.len() < 16u64 {
+        let id_pos = match find_json_value_start(raw, "id", cursor) {
+            .Some(p) => p,
+            .None => break,
+        }
+        let id_val = match read_json_string_at(raw, id_pos) {
+            .Some(v) => v,
+            .None => {
+                cursor = id_pos + 1u64
+                continue
+            },
+        }
+        // Only keep real owner/repo IDs (skip internal _id hex strings)
+        if !id_val.contains("/") {
+            cursor = id_pos + 1u64
+            continue
+        }
+        // Bound window up to the next `"_id"` or `"id"` so downloads/likes never bleed from the next item
+        let next_uid: u64 = match find_json_value_start(raw, "_id", id_pos + 1u64) {
+            .Some(np) => np,
+            .None => n,
+        }
+        let next_id: u64 = match find_json_value_start(raw, "id", id_pos + 1u64) {
+            .Some(np) => np,
+            .None => n,
+        }
+        let win_end = if next_uid < next_id { next_uid } else { next_id }
+        let win = raw[id_pos..win_end].clone()
+        let downloads = json_u64_field(win, "downloads")
+        let likes = json_u64_field(win, "likes")
+        out.push(HfSearchItem { id: id_val, downloads, likes })
+        cursor = id_pos + 1u64
+    }
+    out
+}
+
+fn parse_shard_info(filename: str) -> (u64, u64) {
+    let lo = to_ascii_lower(filename)
+    if !lo.ends_with(".gguf") || lo.len() < 20u64 {
+        return (0u64, 0u64)
+    }
+    let of_pos: std.Option<u64> = try { .Some(lo.find("-of-")?) } catch { std.NotFound { .. } => .None }
+    match of_pos {
+        .Some(pos) => {
+            if pos < 6u64 || pos + 9u64 > lo.len() {
+                return (0u64, 0u64)
+            }
+            let left = lo[pos - 5u64..pos].clone()
+            let right = lo[pos + 4u64..pos + 9u64].clone()
+            if is_all_digits(left) && is_all_digits(right) {
+                let a = try { std.num.parse_u64(left)? } catch {
+                    std.Malformed { .. } => 0u64,
+                    std.Overflow { .. } => 0u64,
+                }
+                let b = try { std.num.parse_u64(right)? } catch {
+                    std.Malformed { .. } => 0u64,
+                    std.Overflow { .. } => 0u64,
+                }
+                return (a, b)
+            }
+            (0u64, 0u64)
+        },
+        .None => (0u64, 0u64),
+    }
+}
+
+pub fn extract_quant_from_filename(filename: str) -> str {
+    let base = if to_ascii_lower(filename).ends_with(".gguf") {
+        filename[0u64..filename.len() - 5u64].clone()
+    } else {
+        filename.clone()
+    }
+    let parts = base.split("-")
+    // Look from right to left for a quant-like token (Q4_K_M, IQ4_XS, BF16, F16, Q8_0, etc.)
+    let i = parts.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let p = parts[i]
+        let lo = to_ascii_lower(p)
+        if lo.starts_with("iq") || lo.starts_with("q") || lo == "bf16" || lo == "f16" || lo == "mxfp4" {
+            if lo.len() >= 2u64 && (is_ascii_digit(lo.byte(1u64)) || (lo.len() >= 3u64 && is_ascii_digit(lo.byte(2u64))) || lo == "bf16" || lo == "f16" || lo == "mxfp4") {
+                return p.clone()
+            }
+        }
+    }
+    ""
+}
+
+pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
+    let out = std.Vec.new<HfFile>()
+    let cursor: u64 = 0u64
+    let n = raw.len()
+    while cursor < n {
+        let rpos = match find_json_value_start(raw, "rfilename", cursor) {
+            .Some(p) => p,
+            .None => break,
+        }
+        let fname = match read_json_string_at(raw, rpos) {
+            .Some(v) => v,
+            .None => {
+                cursor = rpos + 1u64
+                continue
+            },
+        }
+        let next_pos: u64 = match find_json_value_start(raw, "rfilename", rpos + 1u64) {
+            .Some(np) => np,
+            .None => n,
+        }
+        let lo = to_ascii_lower(fname)
+        if lo.ends_with(".gguf") {
+            let win = raw[rpos..next_pos].clone()
+            let size_bytes = json_u64_field(win, "size")
+            if size_bytes > 100000000u64 {
+                let is_vision = lo.contains("mmproj")
+                let is_draft = lo.starts_with("dspark-") || lo.contains("-draft-") || lo.contains("_draft_")
+                let (s_idx, s_tot) = parse_shard_info(fname)
+                let quant = extract_quant_from_filename(fname)
+                out.push(HfFile {
+                    filename: fname,
+                    size_bytes,
+                    quant,
+                    is_vision,
+                    is_draft,
+                    shard_idx: s_idx,
+                    shard_total: s_tot,
+                })
+            }
+        }
+        cursor = rpos + 1u64
+    }
+    // Stable insertion sort ascending by size_bytes
+    let count = out.len()
+    let i: u64 = 1u64
+    while i < count {
+        let cur = clone_hf_file(out[i])
+        let j = i
+        while j > 0u64 && cur.size_bytes < out[j - 1u64].size_bytes {
+            let prev = clone_hf_file(out[j - 1u64])
+            try { let _ = std.Vec.replace(mut out, j, move prev)? } catch { std.NotFound { .. } => () }
+            j = j - 1u64
+        }
+        try { let _ = std.Vec.replace(mut out, j, move cur)? } catch { std.NotFound { .. } => () }
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> HfRepoReport {
+    let files = parse_hf_repo_files(raw_json)
+    let summary = summarize_from_name(repo)
+
+    // Pick preferred standalone model file (Q4_K_M / IQ4_XS / Q4_K_S, else smallest standalone)
+    let pref_size: u64 = 0u64
+    let saw_standalone = false
+    let shard_sum: u64 = 0u64
+    let shard_cnt: u64 = 0u64
+    let shard_total: u64 = 0u64
+    for f in files {
+        if f.is_vision || f.is_draft {
+            continue
+        }
+        if f.shard_total > 0u64 {
+            shard_sum = shard_sum + f.size_bytes
+            shard_cnt = shard_cnt + 1u64
+            if shard_total == 0u64 { shard_total = f.shard_total }
+            continue
+        }
+        let lo = to_ascii_lower(f.filename)
+        if !saw_standalone {
+            pref_size = f.size_bytes
+            saw_standalone = true
+        }
+        if lo.contains("q4_k_m") || lo.contains("iq4_xs") || lo.contains("q4_k_s") {
+            pref_size = f.size_bytes
+            break
+        }
+    }
+
+    let (tier, reason) = if saw_standalone {
+        let (t, _, r) = evaluate_hf_file_fit(hw, pref_size)
+        (t, r)
+    } else if shard_cnt > 0u64 {
+        let est_combined = (shard_sum / shard_cnt) * shard_total
+        let (t, _, r) = evaluate_hf_file_fit(hw, est_combined)
+        let comb_str = format_bytes_gb(est_combined)
+        (t, "This model is split into $shard_total large shard files (~$comb_str combined). $r")
+    } else {
+        match estimate_hf_name_fit(hw, repo) {
+            .Some((t, mode, est_b)) => {
+                let sz_s = format_bytes_gb(est_b)
+                (t, "Estimated ~$sz_s ($mode) from model name.")
+            },
+            .None => (FitTier.TightFit, "Could not determine exact file size — check the repo on Hugging Face."),
+        }
+    }
+
+    let verdict = match tier {
+        FitTier.GreatFit => "YES - GREAT FIT",
+        FitTier.GoodFit => "YES - GOOD FIT",
+        FitTier.TightFit => "MAYBE - TIGHT FIT",
+        FitTier.TooLarge => "NO - TOO LARGE",
+    }
+
+    HfRepoReport {
+        repo: repo.clone(),
+        files,
+        fit_verdict: verdict,
+        fit_tier: tier,
+        fit_reason: reason,
+        summary,
+    }
+}
+
+pub fn humanize_install_error(raw: str) -> str {
+    let s = to_ascii_lower(raw)
+    if s.contains("not available in the repository") || s.contains("use another tag") {
+        "Download cancelled: this specific file isn't available as a standalone model for Ollama. Try a standard version like Q4_K_M, or pick another model."
+    } else if s.contains("file does not exist") || s.contains("not found") || s.contains("404") {
+        "Download cancelled: Ollama couldn't find this model on Hugging Face. Double-check the link or try another version."
+    } else if s.contains("no space left") {
+        "Download cancelled: your computer ran out of free disk space."
+    } else if s.contains("connection refused") || s.contains("could not reach ollama") {
+        "Download cancelled: Ollama isn't responding right now. Rescan or restart Dhampir."
+    } else if raw.trim().is_empty() {
+        "Download cancelled: please try a standard version like Q4_K_M or another model."
+    } else {
+        raw.clone()
+    }
+}

@@ -302,4 +302,64 @@ test "persona presets and SOUL.md system prompt merging" {
         assert save_soul_md(dir, "# Daphne\nBe friendly!")
         assert load_soul_md(dir) == "# Daphne\nBe friendly!"
     }
+    assert next_persona_id("default") == "helpful"
+    assert next_persona_id("hype") == "default"
+}
+
+test "hf sanitization url extraction and name decoding" {
+    assert sanitize_hf_query("qwen 3.5!@#") == "qwen%203.5"
+    assert sanitize_hf_repo("unsloth%2FInkling-2-Mini-GGUF") == "unsloth/Inkling-2-Mini-GGUF"
+    assert sanitize_hf_repo("https://bad/a/b/c") == ""
+    assert extract_hf_repo_from_input("https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/tree/main") == "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"
+    assert extract_hf_repo_from_input("hf.co/unsloth/Qwen4-35B-A3B-GGUF") == "unsloth/Qwen4-35B-A3B-GGUF"
+    assert extract_hf_repo_from_input("lmstudio-community/gemma-3-4b-it-GGUF") == "lmstudio-community/gemma-3-4b-it-GGUF"
+
+    let chips = decode_model_name("0bserverx/gemma-4-12B-it-heretic-GGUF")
+    assert chips.len() >= 4u64
+    let sum = summarize_from_name("0bserverx/gemma-4-12B-it-heretic-GGUF")
+    assert sum.contains("Google")
+    assert sum.contains("12B")
+    assert sum.contains("refusals")
+
+    // Username starting with 0b must NOT trigger a 0B model size estimate!
+    provide { FakeDesktop12GB } {
+        let hw = HardwareProbe.probe()
+        if estimate_hf_name_fit(hw, "0bserverx/Qwen3.8-27B-Heretic-GGUF") is .Some((tier, _, est_b)) {
+            assert est_b > 10000000000u64
+            assert tier == FitTier.TightFit
+        } else {
+            assert false
+        }
+        assert estimate_hf_name_fit(hw, "unsloth/Inkling-2-Mini-GGUF") is .None
+    }
+}
+
+test "hf json parsing shards addons and humanized errors" {
+    let sr = "[{\"id\":\"unsloth/Qwen4-35B-A3B-GGUF\",\"downloads\":42000,\"likes\":500},{\"id\":\"bad/no-id\"}]"
+    let items = parse_hf_search_json(sr)
+    assert items.len() == 2u64
+    assert items[0].id == "unsloth/Qwen4-35B-A3B-GGUF"
+    assert items[0].downloads == 42000u64
+    assert items[0].likes == 500u64
+
+    let repo_json = "{\"id\":\"ISTA-DASLab/DeepSeek-V4.1-GGUF\",\"siblings\":[{\"rfilename\":\"mmproj-DeepSeek-Q8_0.gguf\",\"size\":500000000},{\"rfilename\":\"dspark-DeepSeek-MXFP4.gguf\",\"size\":7900000000},{\"rfilename\":\"DeepSeek-IQ1_M-00001-of-00005.gguf\",\"size\":20000000000},{\"rfilename\":\"DeepSeek-IQ1_M-00002-of-00005.gguf\",\"size\":20000000000}]}"
+    let files = parse_hf_repo_files(repo_json)
+    assert files.len() == 4u64
+    assert files[0].is_vision
+    assert files[1].is_draft
+    assert files[2].shard_idx == 1u64 && files[2].shard_total == 5u64
+    assert extract_quant_from_filename("gemma-4-12B-Q4_K_M.gguf") == "Q4_K_M"
+    assert extract_quant_from_filename("gemma-4-12B-IQ3_XXS.gguf") == "IQ3_XXS"
+
+    provide { FakeDesktop12GB } {
+        let hw = HardwareProbe.probe()
+        let rep = build_hf_repo_report(hw, "ISTA-DASLab/DeepSeek-V4.1-GGUF", repo_json)
+        // Must ignore vision/draft add-ons and estimate combined 5x20GB = 100GB -> TooLarge!
+        assert rep.fit_tier == FitTier.TooLarge
+        assert rep.fit_reason.contains("5 large shard files")
+    }
+
+    assert humanize_install_error("400: The specified tag is not available in the repository").contains("standalone model")
+    assert humanize_install_error("no space left on device").contains("disk space")
+    assert humanize_install_error("connection refused").contains("Ollama")
 }
