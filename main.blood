@@ -1,0 +1,378 @@
+namespace dhampir
+
+fn say(line: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("$line\n")? } catch { std.sys.IoError { .. } => () }
+}
+
+fn print_banner() needs { std.sys.Stdio } {
+    say("dhampir - Friendly local AI model finder & installer")
+    say("----------------------------------------------------")
+}
+
+fn print_hardware_summary(hw: HardwareProfile, bs: BackendStatus) needs { std.sys.Stdio } {
+    let ram = format_mem_gb(hw.ram_mb)
+    let vendor = gpu_vendor_name(hw.gpu_vendor)
+    say("Your hardware:")
+    say("  CPU cores : ${hw.cpu_cores}")
+    say("  System RAM: $ram")
+    if hw.vram_mb > 0u64 {
+        let vram = format_mem_gb(hw.vram_mb)
+        say("  GPU       : ${hw.gpu_name} ($vendor, $vram VRAM)")
+    } else {
+        say("  GPU       : ${hw.gpu_name} ($vendor)")
+    }
+    let ol = if bs.ollama_installed { "ready" } else { "not found" }
+    let lm = if bs.lmstudio_installed { "ready" } else { "not found" }
+    say("  Installers: Ollama [$ol] | LM Studio [$lm]")
+    say("")
+}
+
+fn print_rec_row(r: Recommendation) needs { std.sys.Stdio } {
+    let badge = fit_label(r.fit)
+    let cat = category_name(r.model.category)
+    let size = format_gb_x10(r.model.download_gb_x10)
+    say("[$badge] ${r.model.name} (${r.model.id})")
+    say("    Category: $cat | Origin: ${r.model.origin_country} | Size: $size | Context: ${r.model.context_k}K | Mode: ${r.run_mode}")
+    say("    Creator : ${r.model.creator}")
+    say("    What it's good at: ${r.model.summary}")
+    say("    Why this rating  : ${r.reason}")
+    say("")
+}
+
+fn cmd_scan() needs { std.sys.Stdio, std.sys.Process, HardwareProbe } {
+    print_banner()
+    let hw = HardwareProbe.probe()
+    let bs = detect_backends()
+    print_hardware_summary(hw, bs)
+
+    let recs = recommend_models(hw, all_models())
+    let shown: u64 = 0u64
+    for r in recs {
+        if r.fit != FitTier.TooLarge && shown < 6u64 {
+            if shown == 0u64 {
+                say("Top picks for your machine (best fit first):")
+                say("")
+            }
+            print_rec_row(r)
+            shown = shown + 1u64
+        }
+    }
+    if shown == 0u64 {
+        say("This machine is below the recommended memory for the current catalog.")
+        say("Try 'dhampir info qwen2.5-coder-1.5b' or 'dhampir info deepseek-r1-1.5b'.")
+    }
+    say("Next steps:")
+    say("  dhampir browse coding       (also: research, companion, math, general)")
+    say("  dhampir info <model-id>     (plain-English details & install commands)")
+    say("  dhampir install <model-id>  (install via Ollama or LM Studio)")
+}
+
+fn cmd_browse(cat_opt: std.Option<str>) -> u8 needs { std.sys.Stdio, HardwareProbe } {
+    print_banner()
+    let hw = HardwareProbe.probe()
+    let models = all_models()
+    match cat_opt {
+        .Some(raw) => {
+            match parse_category(raw) {
+                .Some(cat) => {
+                    let cname = category_name(cat)
+                    let blurb = category_blurb(cat)
+                    say("Category: $cname - $blurb")
+                    say("")
+                    let filtered = filter_by_category(models, cat)
+                    let recs = recommend_models(hw, filtered)
+                    for r in recs {
+                        print_rec_row(r)
+                    }
+                    0u8
+                },
+                .None => {
+                    say("Unknown category '$raw'.")
+                    say("Available categories: coding, research, companion, math, general")
+                    1u8
+                },
+            }
+        },
+        .None => {
+            say("All curated models (sorted for your hardware):")
+            say("Filter anytime with: dhampir browse <coding|research|companion|math|general>")
+            say("")
+            let recs = recommend_models(hw, models)
+            for r in recs {
+                print_rec_row(r)
+            }
+            0u8
+        },
+    }
+}
+
+fn cmd_search(query: str) needs { std.sys.Stdio, HardwareProbe } {
+    print_banner()
+    let hw = HardwareProbe.probe()
+    let matches = search_models(all_models(), query)
+    say("Search results for \"$query\" (${matches.len()} found):")
+    say("")
+    if matches.is_empty() {
+        say("No models matched. Try keywords like: coding, math, chat, fast, summary, notes.")
+        return ()
+    }
+    let recs = recommend_models(hw, matches)
+    for r in recs {
+        print_rec_row(r)
+    }
+}
+
+fn cmd_info(id: str) -> u8 needs { std.sys.Stdio, HardwareProbe } {
+    print_banner()
+    let hw = HardwareProbe.probe()
+    match find_model(id) {
+        .Some(m) => {
+            let r = evaluate_fit(hw, m)
+            let badge = fit_label(r.fit)
+            let cat = category_name(m.category)
+            let size = format_gb_x10(m.download_gb_x10)
+            let vram = format_mem_gb(m.min_vram_mb)
+            let ram = format_mem_gb(m.min_ram_mb)
+            say("${m.name} [${m.params_label}]  —  $badge")
+            say("ID       : ${m.id}")
+            say("Category : $cat")
+            say("Creator  : ${m.creator} (${m.origin_country})")
+            say("Source   : ${huggingface_url(m)}")
+            say("Download : ~$size | Context: ${m.context_k}K tokens")
+            say("Needs    : ~$vram GPU VRAM (or ~$ram system RAM on CPU)")
+            say("Run mode : ${r.run_mode}")
+            say("")
+            say("In plain English:")
+            say("  ${m.summary}")
+            say("")
+            say("Great for:")
+            say("  ${m.best_for}")
+            say("")
+            say("Keep in mind:")
+            say("  ${m.tradeoff}")
+            say("")
+            say("How it fits your machine:")
+            say("  ${r.reason}")
+            say("")
+            say("Install options:")
+            say("  Ollama   : ${format_install_command(Backend.Ollama, m)}")
+            say("  LM Studio: ${format_install_command(Backend.LmStudio, m)}")
+            say("  Or run   : dhampir install ${m.id}")
+            say("  Chat now : dhampir run ${m.id}")
+            0u8
+        },
+        .None => {
+            say("Couldn't find model '$id'.")
+            say("Run 'dhampir browse' to see all available model IDs.")
+            1u8
+        },
+    }
+}
+
+fn cmd_install(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, HardwareProbe } {
+    let id_opt: std.Option<str> = .None
+    let chosen: std.Option<Backend> = .None
+    let dry_run = false
+    let i: u64 = 1u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--ollama" {
+            chosen = .Some(Backend.Ollama)
+        } else if arg == "--lmstudio" {
+            chosen = .Some(Backend.LmStudio)
+        } else if arg == "--dry-run" {
+            dry_run = true
+        } else if arg.starts_with("-") {
+            say("Unknown flag '$arg'.")
+            say("Usage: dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]")
+            return 1u8
+        } else if id_opt.is_none() {
+            id_opt = .Some(arg.clone())
+        } else {
+            say("Unexpected argument '$arg'.")
+            say("Usage: dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]")
+            return 1u8
+        }
+        i = i + 1u64
+    }
+    let id = match id_opt {
+        .Some(v) => v,
+        .None => {
+            say("Usage: dhampir install <model-id> [--ollama|--lmstudio] [--dry-run]")
+            return 1u8
+        },
+    }
+
+    let m = match find_model(id) {
+        .Some(found) => found,
+        .None => {
+            say("Couldn't find model '$id'. Run 'dhampir browse' to list IDs.")
+            return 1u8
+        },
+    }
+
+    let hw = HardwareProbe.probe()
+    let rec = evaluate_fit(hw, m)
+    let bs = detect_backends()
+
+    let backend = match chosen {
+        .Some(b) => b,
+        .None => match preferred_backend(bs) {
+            .Some(b) => b,
+            .None => {
+                say("Neither Ollama nor LM Studio CLI ('lms') was found on your PATH.")
+                say("Install one first, then run this command again:")
+                say("  Ollama   : https://ollama.com")
+                say("  LM Studio: https://lmstudio.ai")
+                return 1u8
+            },
+        },
+    }
+
+    let bname = backend_name(backend)
+    let cmd_str = format_install_command(backend, m)
+    let badge = fit_label(rec.fit)
+    say("Installing ${m.name} via $bname [$badge]")
+    say("  Hardware check: ${rec.reason}")
+    say("  Command       : $cmd_str")
+    if dry_run {
+        say("  (dry run — nothing was downloaded)")
+        return 0u8
+    }
+
+    let ok = run_install(backend, m)
+    if ok {
+        say("Done! ${m.name} is ready in $bname.")
+        0u8
+    } else {
+        say("Install command did not succeed. Make sure $bname is installed and you are online.")
+        1u8
+    }
+}
+
+fn cmd_run(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    let id_opt: std.Option<str> = .None
+    let chosen: std.Option<Backend> = .None
+    let i: u64 = 1u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--ollama" {
+            chosen = .Some(Backend.Ollama)
+        } else if arg == "--lmstudio" {
+            chosen = .Some(Backend.LmStudio)
+        } else if arg.starts_with("-") {
+            say("Unknown flag '$arg'.")
+            say("Usage: dhampir run <model-id> [--ollama|--lmstudio]")
+            return 1u8
+        } else if id_opt.is_none() {
+            id_opt = .Some(arg.clone())
+        } else {
+            say("Unexpected argument '$arg'.")
+            say("Usage: dhampir run <model-id> [--ollama|--lmstudio]")
+            return 1u8
+        }
+        i = i + 1u64
+    }
+    let id = match id_opt {
+        .Some(v) => v,
+        .None => {
+            say("Usage: dhampir run <model-id> [--ollama|--lmstudio]")
+            return 1u8
+        },
+    }
+    let m = match find_model(id) {
+        .Some(found) => found,
+        .None => {
+            say("Couldn't find model '$id'. Run 'dhampir browse' to list IDs.")
+            return 1u8
+        },
+    }
+    let bs = detect_backends()
+    let backend = match chosen {
+        .Some(b) => b,
+        .None => match preferred_backend(bs) {
+            .Some(b) => b,
+            .None => {
+                say("Neither Ollama nor LM Studio CLI ('lms') was found on your PATH.")
+                return 1u8
+            },
+        },
+    }
+    say("Starting ${m.name} via ${backend_name(backend)} (${format_run_command(backend, m)})")
+    if run_model_chat(backend, m) {
+        0u8
+    } else {
+        say("Could not start chat. Make sure ${m.name} is installed first.")
+        1u8
+    }
+}
+
+fn cmd_help() needs { std.sys.Stdio } {
+    print_banner()
+    say("Commands:")
+    say("  dhampir                              Launch the interactive Dhampir TUI")
+    say("  dhampir tui                          Launch the interactive Dhampir TUI")
+    say("  dhampir scan                         Scan your hardware & show top picks")
+    say("  dhampir browse [category]            Browse all models or one category")
+    say("  dhampir search <query>               Search by name, goal, or keyword")
+    say("  dhampir info <model-id>              Plain-English card & fit explanation")
+    say("  dhampir install <model-id> [flags]   Install via Ollama or LM Studio")
+    say("  dhampir run <model-id> [flags]       Chat with an installed model")
+    say("")
+    say("Categories: coding, research, companion, math, general")
+    say("Install flags: --ollama, --lmstudio, --dry-run")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.os.ExitCleanup } {
+    provide { HardwareProbe.Live, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+        let args = std.os.args()
+        if args.len() == 0u64 {
+            return run_tui()
+        }
+        let verb = args[0]
+        if verb == "tui" {
+            run_tui()
+        } else if verb == "scan" {
+            cmd_scan()
+            0u8
+        } else if verb == "browse" || verb == "list" {
+            if args.len() >= 2u64 {
+                cmd_browse(.Some(args[1].clone()))
+            } else {
+                cmd_browse(.None)
+            }
+        } else if verb == "search" {
+            if args.len() >= 2u64 {
+                let parts = std.Vec.new<str>()
+                let k: u64 = 1u64
+                while k < args.len() {
+                    parts.push(args[k].clone())
+                    k = k + 1u64
+                }
+                cmd_search(std.text.join(parts, " "))
+                0u8
+            } else {
+                say("Usage: dhampir search <query>")
+                1u8
+            }
+        } else if verb == "info" || verb == "show" {
+            if args.len() >= 2u64 {
+                cmd_info(args[1])
+            } else {
+                say("Usage: dhampir info <model-id>")
+                1u8
+            }
+        } else if verb == "install" {
+            cmd_install(args)
+        } else if verb == "run" || verb == "chat" {
+            cmd_run(args)
+        } else if verb == "help" || verb == "--help" || verb == "-h" {
+            cmd_help()
+            0u8
+        } else {
+            say("Unknown command '$verb'.")
+            cmd_help()
+            1u8
+        }
+    }
+}

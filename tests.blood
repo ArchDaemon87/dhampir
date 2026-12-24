@@ -1,0 +1,255 @@
+namespace dhampir
+
+// Fake hardware layers demonstrating Blood's typed effects:
+// swap real hardware detection for deterministic profiles in tests.
+layer FakeLaptop8GB: HardwareProbe {
+    fn probe() -> HardwareProfile {
+        HardwareProfile {
+            ram_mb: 8192u64,
+            vram_mb: 0u64,
+            gpu_name: "Integrated graphics",
+            gpu_vendor: GpuVendor.None,
+            cpu_cores: 8u64,
+            unified_memory: false,
+        }
+    }
+}
+
+layer FakeDesktop12GB: HardwareProbe {
+    fn probe() -> HardwareProfile {
+        HardwareProfile {
+            ram_mb: 32768u64,
+            vram_mb: 12288u64,
+            gpu_name: "AMD Radeon 12GB",
+            gpu_vendor: GpuVendor.Amd,
+            cpu_cores: 24u64,
+            unified_memory: false,
+        }
+    }
+}
+
+test "parse meminfo and sysfs vram" {
+    let meminfo = "MemTotal:       32768000 kB\nMemFree:         123456 kB\n"
+    assert parse_meminfo_mb(meminfo) == 32000u64
+    assert parse_sysfs_vram_mb("12868124672\n") == 12272u64
+    assert parse_pci_vendor("0x1002\n") == GpuVendor.Amd
+    assert parse_pci_vendor("0x10DE") == GpuVendor.Nvidia
+    assert parse_pci_vendor("0x8086") == GpuVendor.Intel
+    assert parse_pci_vendor("0x9999") == GpuVendor.Unknown
+    assert parse_cpu_cores("24\n") == 24u64
+    assert parse_cpu_cores("0\n") == 1u64
+}
+
+test "parse nvidia-smi line selects largest GPU and handles commas" {
+    let single = "NVIDIA GeForce RTX 3060, 12288\n"
+    assert parse_nvidia_smi_line(single) is .Some((name, mb)) && name == "NVIDIA GeForce RTX 3060" && mb == 12288u64
+
+    let multi = "NVIDIA GeForce GTX 1050, 4096\nNVIDIA GeForce RTX 4090, 24576\n"
+    assert parse_nvidia_smi_line(multi) is .Some((bname, bmb)) && bname == "NVIDIA GeForce RTX 4090" && bmb == 24576u64
+
+    assert parse_nvidia_smi_line("Error 2, [N/A]\n") is .None
+}
+
+test "category parsing and filtering" {
+    assert parse_category("coding") is .Some(Category.Coding)
+    assert parse_category("CODING") is .Some(Category.Coding)
+    assert parse_category("  Dev  ") is .Some(Category.Coding)
+    assert parse_category("MATH") is .Some(Category.Math)
+    assert parse_category("companion") is .Some(Category.Companion)
+    assert parse_category("Research") is .Some(Category.Research)
+    assert parse_category("unknown-cat") is .None
+
+    let coding = filter_by_category(all_models(), Category.Coding)
+    assert coding.len() >= 3u64
+}
+
+test "search and find models are case-insensitive" {
+    let hits = search_models(all_models(), "HOMEWORK")
+    assert hits.len() >= 1u64
+    let fr = search_models(all_models(), "france")
+    assert fr.len() >= 1u64
+    let cn = search_models(all_models(), "china")
+    assert cn.len() >= 1u64
+    let us = search_models(all_models(), "united states")
+    assert us.len() >= 1u64
+    let tag = search_models(all_models(), "qwen3:8b")
+    assert tag.len() == 1u64
+    assert find_model("QWEN3:8B") is .Some(m) && m.id == "qwen3-8b"
+}
+
+test "recommendations on fake 8GB CPU laptop" {
+    provide { FakeLaptop8GB } {
+        let hw = HardwareProbe.probe()
+        let tiny = find_model("qwen2.5-coder-1.5b")
+        let huge = find_model("qwen2.5-coder-32b")
+        assert tiny is .Some(m) && evaluate_fit(hw, m).fit == FitTier.GoodFit
+        assert huge is .Some(m) && evaluate_fit(hw, m).fit == FitTier.TooLarge
+    }
+}
+
+test "recommendations on fake 12GB AMD desktop" {
+    provide { FakeDesktop12GB } {
+        let hw = HardwareProbe.probe()
+        let m7 = find_model("qwen2.5-coder-7b")
+        let m14 = find_model("qwen2.5-coder-14b")
+        let m32 = find_model("qwen2.5-coder-32b")
+        assert m7 is .Some(m) && evaluate_fit(hw, m).fit == FitTier.GreatFit
+        assert m14 is .Some(m) && evaluate_fit(hw, m).fit == FitTier.GoodFit
+        assert m32 is .Some(m) && evaluate_fit(hw, m).fit == FitTier.TooLarge
+    }
+}
+
+test "unified memory reserves OS headroom" {
+    let mac8 = HardwareProfile {
+        ram_mb: 8192u64,
+        vram_mb: 0u64,
+        gpu_name: "Apple M1",
+        gpu_vendor: GpuVendor.Apple,
+        cpu_cores: 8u64,
+        unified_memory: true,
+    }
+    if find_model("qwen2.5-coder-7b") is .Some(m) {
+        let rec = evaluate_fit(mac8, m)
+        assert rec.fit == FitTier.GoodFit
+        assert rec.run_mode == "Unified Memory"
+    } else {
+        assert false
+    }
+}
+
+test "installer command formatting and backend preference" {
+    let both = BackendStatus { ollama_installed: true, lmstudio_installed: true }
+    let only_lms = BackendStatus { ollama_installed: false, lmstudio_installed: true }
+    let neither = BackendStatus { ollama_installed: false, lmstudio_installed: false }
+    assert preferred_backend(both) is .Some(Backend.Ollama)
+    assert preferred_backend(only_lms) is .Some(Backend.LmStudio)
+    assert preferred_backend(neither) is .None
+
+    if find_model("qwen2.5-coder-7b") is .Some(m) {
+        assert format_install_command(Backend.Ollama, m) == "ollama pull qwen2.5-coder:7b"
+        assert format_install_command(Backend.LmStudio, m) == "lms get Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"
+        assert format_run_command(Backend.Ollama, m) == "ollama run qwen2.5-coder:7b"
+    } else {
+        assert false
+    }
+}
+
+test "dhampir progress bar and ollama ndjson parsing" {
+    assert pad_pct(0u64) == "  0%"
+    assert pad_pct(42u64) == " 42%"
+    assert pad_pct(100u64) == "100%"
+    assert pad_pct(120u64) == "100%"
+    assert safe_pct(500u64, 1000u64) == 50u64
+    assert safe_pct(2000u64, 1000u64) == 100u64
+
+    let bar50 = render_progress_plain(50u64, "Downloading model...", "2.3 / 4.7 GB")
+    assert bar50 == "Dhampir [##############--------------]  50%  Downloading model...  (2.3 / 4.7 GB)"
+
+    let line = "{\"status\":\"pulling abcdef\",\"digest\":\"sha256:abc\",\"completed\":500,\"total\":1000}"
+    if parse_ollama_pull_line(line) is .Some(p) {
+        assert p.completed == 500u64
+        assert p.total == 1000u64
+        assert p.digest == "sha256:abc"
+        assert !p.done
+        assert !p.failed
+    } else {
+        assert false
+    }
+
+    let ok_line = "{\"status\":\"success\"}"
+    assert parse_ollama_pull_line(ok_line) is .Some(p) && p.done && !p.failed
+}
+
+test "ollama chat json escape unicode and chunked decoding" {
+    assert json_escape("hello \"world\"\nline2") == "hello \\\"world\\\"\\nline2"
+    let body = "{\"model\":\"qwen3:8b\", \"message\": {\"role\":\"assistant\", \"content\": \"Hi \\u003cworld\\u003e!\\nHow can I help?\"}, \"done\":true}"
+    assert parse_ollama_chat_reply(body) is .Some(reply) && reply == "Hi <world>!\nHow can I help?"
+
+    let chunked = "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+    assert decode_chunked_body(chunked) == "hello world"
+}
+
+test "tui key helpers allow shift capitals and space" {
+    assert is_printable_key(0u8, 32u32) // space
+    assert is_printable_key(terminal.MOD_SHIFT, 65u32) // 'A' with Shift
+    assert is_printable_key(terminal.MOD_SHIFT, 63u32) // '?' with Shift
+    assert !is_printable_key(terminal.MOD_CTRL, 99u32) // Ctrl+C
+    assert !is_printable_key(terminal.MOD_ALT, 120u32) // Alt+x
+    assert is_enter_key(terminal.KEY_ENTER)
+    assert is_enter_key(10u32)
+    assert is_enter_key(13u32)
+}
+
+test "chat cursor insert and delete editing" {
+    let (s1, p1) = insert_at_cursor("hllo", 1u64, 101u8) // insert 'e'
+    assert s1 == "hello" && p1 == 2u64
+    let (s2, p2) = delete_before_cursor("heello", 3u64)
+    assert s2 == "hello" && p2 == 2u64
+    let (s3, p3) = delete_at_cursor("heXllo", 2u64)
+    assert s3 == "hello" && p3 == 2u64
+    assert render_input_with_cursor("hello", 2u64) == "> he|llo"
+}
+
+test "chat scroll estimation and scrollbar drag math" {
+    assert estimate_wrapped_lines("short", 40u64) == 1u64
+    assert estimate_wrapped_lines("line1\nline2\nline3", 40u64) == 3u64
+    assert scroll_offset_for_row(4u32, 30u16, 40u32) == 0u32
+    assert scroll_offset_for_row(25u32, 30u16, 40u32) == 40u32
+    assert clamp_scroll(100u32, 40u32) == 40u32
+}
+
+test "chat session persistence and path traversal safety" {
+    assert is_safe_session_id("1700000000-1-gemma3-4b")
+    assert !is_safe_session_id("")
+    assert !is_safe_session_id("../evil")
+    assert !is_safe_session_id("a/b")
+    assert !is_safe_session_id("a\\b")
+
+    let msgs = std.Vec.new<ChatMessage>()
+    msgs.push(ChatMessage { role: "user", content: "Plan a calm weekend hiking trip in Oregon" })
+    msgs.push(ChatMessage { role: "assistant", content: "Here are 3 great easy trails!" })
+    let title = make_session_title(msgs, "gemma3-4b")
+    assert title == "Plan a calm weekend hiking trip in Oregon"
+    let sid = make_session_id(1700000000u64, 1u64, "gemma3-4b")
+    assert sid == "1700000000-1-gemma3-4b"
+
+    provide { std.sys.MemFs } {
+        let dir = "/mem/dhampir/chats"
+        let s = ChatSession {
+            id: sid.clone(),
+            model_id: "gemma3-4b",
+            title,
+            updated_at: 1700000000u64,
+            messages: msgs,
+        }
+        assert save_session(dir, s)
+        assert !delete_session(dir, "../escape")
+        let loaded = load_sessions(dir)
+        assert loaded.len() == 1u64
+        assert loaded[0].title == "Plan a calm weekend hiking trip in Oregon"
+        assert loaded[0].messages.len() == 2u64
+        assert delete_session(dir, sid)
+        assert load_sessions(dir).is_empty()
+    }
+}
+
+test "installed model detection parsing" {
+    let tags = "{\"models\":[{\"name\":\"qwen2.5-coder:7b\"},{\"name\":\"gemma3:4b\"}]}"
+    let parsed = parse_ollama_tags_json(tags)
+    assert parsed.len() == 2u64
+    if find_model("qwen2.5-coder-7b") is .Some(m) {
+        assert is_model_installed(m, parsed)
+    } else {
+        assert false
+    }
+    if find_model("deepseek-r1-14b") is .Some(m2) {
+        assert !is_model_installed(m2, parsed)
+    } else {
+        assert false
+    }
+
+    let list_txt = "NAME                ID              SIZE\nqwen3:8b            abc123          5.2 GB\n"
+    let listed = parse_ollama_list_names(list_txt)
+    assert listed.len() == 1u64
+    assert listed[0] == "qwen3:8b"
+}

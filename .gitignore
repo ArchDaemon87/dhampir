@@ -1,0 +1,12 @@
+.blood/
+/dhampir
+/modelmint
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.log
+.DS_Store

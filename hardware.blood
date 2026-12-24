@@ -1,0 +1,325 @@
+namespace dhampir
+
+@derive(Copy, std.Eq, std.Show)
+pub enum GpuVendor {
+    None,
+    Nvidia,
+    Amd,
+    Apple,
+    Intel,
+    Unknown,
+}
+
+pub fn gpu_vendor_name(v: GpuVendor) -> str {
+    match v {
+        GpuVendor.None => "CPU only",
+        GpuVendor.Nvidia => "NVIDIA",
+        GpuVendor.Amd => "AMD",
+        GpuVendor.Apple => "Apple Silicon",
+        GpuVendor.Intel => "Intel",
+        GpuVendor.Unknown => "Unknown GPU",
+    }
+}
+
+pub struct HardwareProfile {
+    ram_mb: u64,
+    vram_mb: u64,
+    gpu_name: str,
+    gpu_vendor: GpuVendor,
+    cpu_cores: u64,
+    unified_memory: bool,
+}
+
+pub fn default_profile() -> HardwareProfile {
+    HardwareProfile {
+        ram_mb: 8192u64,
+        vram_mb: 0u64,
+        gpu_name: "Unknown (could not detect GPU)",
+        gpu_vendor: GpuVendor.None,
+        cpu_cores: 4u64,
+        unified_memory: false,
+    }
+}
+
+// Blood's typed effect system lets us swap real hardware probing
+// for deterministic fake profiles in tests with zero mocking frameworks.
+pub service HardwareProbe {
+    fn probe() -> HardwareProfile
+}
+
+fn parse_first_u64(s: str) -> std.Option<u64> {
+    let digits = std.bytes.Bytes.new()
+    let started = false
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            digits.push_byte(b)
+            started = true
+        } else if started {
+            break
+        }
+        i = i + 1u64
+    }
+    if !started {
+        return .None
+    }
+    let text = try { digits.to_str()? } catch { std.Malformed { .. } => "" }
+    try {
+        .Some(std.num.parse_u64(text)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+pub fn parse_meminfo_mb(text: str) -> u64 {
+    let lines = text.lines()
+    for line in lines {
+        if line.starts_with("MemTotal:") {
+            if parse_first_u64(line) is .Some(kb) {
+                return kb / 1024u64
+            }
+        }
+    }
+    0u64
+}
+
+fn parse_strict_u64(s: str) -> std.Option<u64> {
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let i: u64 = 0u64
+    let n = trimmed.len()
+    while i < n {
+        let b = trimmed.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+        i = i + 1u64
+    }
+    try { .Some(std.num.parse_u64(trimmed)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+pub fn parse_nvidia_smi_line(text: str) -> std.Option<(str, u64)> {
+    let lines = text.lines()
+    let best_name = ""
+    let best_mb: u64 = 0u64
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        // Split on the LAST comma so commas inside GPU names don't break parsing.
+        let parts = trimmed.split(",")
+        if parts.len() >= 2u64 {
+            let mb_part = parts[parts.len() - 1u64]
+            if parse_strict_u64(mb_part) is .Some(mb) {
+                if mb > best_mb {
+                    best_mb = mb
+                    let name_len = trimmed.len() - mb_part.len() - 1u64
+                    best_name = trimmed[0u64..name_len].trim()
+                }
+            }
+        }
+    }
+    if best_mb > 0u64 {
+        .Some((best_name, best_mb))
+    } else {
+        .None
+    }
+}
+
+pub fn parse_rocm_smi_vram_mb(text: str) -> u64 {
+    let lines = text.lines()
+    let best: u64 = 0u64
+    for line in lines {
+        if line.contains("Total Memory (B):") || line.contains("VRAM Total Memory") {
+            let parts = line.split(":")
+            if parts.len() >= 2u64 {
+                if parse_first_u64(parts[parts.len() - 1u64]) is .Some(bytes) {
+                    let mb = bytes / 1048576u64
+                    if mb > best {
+                        best = mb
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+pub fn parse_sysfs_vram_mb(text: str) -> u64 {
+    if parse_first_u64(text) is .Some(bytes) {
+        bytes / 1048576u64
+    } else {
+        0u64
+    }
+}
+
+pub fn parse_pci_vendor(text: str) -> GpuVendor {
+    let raw = text.trim()
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        buf.push_byte(lb)
+        i = i + 1u64
+    }
+    let v = try { buf.to_str()? } catch { std.Malformed { .. } => raw }
+    if v == "0x1002" {
+        GpuVendor.Amd
+    } else if v == "0x10de" {
+        GpuVendor.Nvidia
+    } else if v == "0x8086" {
+        GpuVendor.Intel
+    } else {
+        GpuVendor.Unknown
+    }
+}
+
+pub fn parse_cpu_cores(text: str) -> u64 {
+    if parse_first_u64(text) is .Some(n) {
+        if n > 0u64 {
+            return n
+        }
+    }
+    1u64
+}
+
+fn run_capture(program: str, move args: std.Vec<str>) -> std.Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: program.clone(),
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 4000000000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .None }
+    if out.timed_out {
+        return .None
+    }
+    if out.status is std.sys.Exit.Code { code: 0u8 } {
+        .Some(out.stdout)
+    } else {
+        .None
+    }
+}
+
+pub layer HardwareProbe.Live: HardwareProbe needs { std.sys.Fs, std.sys.Process } {
+    fn probe() -> HardwareProfile {
+        let ram_mb: u64 = 0u64
+        let meminfo = try { std.sys.Fs.read_text("/proc/meminfo")? } catch {
+            std.sys.IoError { .. } => "",
+            std.Malformed { .. } => "",
+        }
+        ram_mb = parse_meminfo_mb(meminfo)
+        if ram_mb == 0u64 {
+            ram_mb = 8192u64
+        }
+
+        let cpu_cores: u64 = 4u64
+        let nproc_args = std.Vec.new<str>()
+        if run_capture("nproc", move nproc_args) is .Some(s) {
+            cpu_cores = parse_cpu_cores(s)
+        }
+
+        let vram_mb: u64 = 0u64
+        let gpu_name = "No dedicated GPU detected"
+        let gpu_vendor = GpuVendor.None
+
+        // Try NVIDIA first
+        let nv_args = std.Vec.new<str>()
+        nv_args.push("--query-gpu=name,memory.total")
+        nv_args.push("--format=csv,noheader,nounits")
+        if run_capture("nvidia-smi", move nv_args) is .Some(nv_out) {
+            if parse_nvidia_smi_line(nv_out) is .Some((name, mb)) {
+                gpu_name = name
+                vram_mb = mb
+                gpu_vendor = GpuVendor.Nvidia
+            }
+        }
+
+        // Try AMD ROCm if no NVIDIA GPU found
+        if gpu_vendor == GpuVendor.None {
+            let rocm_args = std.Vec.new<str>()
+            rocm_args.push("--showmeminfo")
+            rocm_args.push("vram")
+            if run_capture("rocm-smi", move rocm_args) is .Some(rocm_out) {
+                let mb = parse_rocm_smi_vram_mb(rocm_out)
+                if mb > 0u64 {
+                    vram_mb = mb
+                    gpu_name = "AMD ROCm GPU"
+                    gpu_vendor = GpuVendor.Amd
+                }
+            }
+        }
+
+        // Fallback: check product name via rocm-smi if available
+        if gpu_vendor == GpuVendor.Amd {
+            let name_args = std.Vec.new<str>()
+            name_args.push("--showproductname")
+            if run_capture("rocm-smi", move name_args) is .Some(name_out) {
+                for line in name_out.lines() {
+                    if line.contains("Card Series:") {
+                        let parts = line.split(":")
+                        if parts.len() >= 2u64 {
+                            let series = parts[parts.len() - 1u64].trim()
+                            if !series.is_empty() {
+                                gpu_name = series
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback: Linux sysfs DRM VRAM detection (works for AMD without rocm-smi)
+        if gpu_vendor == GpuVendor.None {
+            let card_idx: u64 = 0u64
+            while card_idx < 8u64 {
+                let vram_path = "/sys/class/drm/card$card_idx/device/mem_info_vram_total"
+                let vram_text = try { std.sys.Fs.read_text(vram_path)? } catch {
+                    std.sys.IoError { .. } => "",
+                    std.Malformed { .. } => "",
+                }
+                let mb = parse_sysfs_vram_mb(vram_text)
+                // Ignore tiny iGPU framebuffers (< 1024 MB) so high-RAM APU laptops
+                // aren't misclassified as tiny discrete GPUs.
+                if mb >= 1024u64 && mb > vram_mb {
+                    vram_mb = mb
+                    let vendor_path = "/sys/class/drm/card$card_idx/device/vendor"
+                    let vendor_text = try { std.sys.Fs.read_text(vendor_path)? } catch {
+                        std.sys.IoError { .. } => "",
+                        std.Malformed { .. } => "",
+                    }
+                    let v = parse_pci_vendor(vendor_text)
+                    gpu_vendor = v
+                    gpu_name = match v {
+                        GpuVendor.Amd => "AMD Radeon GPU",
+                        GpuVendor.Nvidia => "NVIDIA GPU",
+                        GpuVendor.Intel => "Intel GPU",
+                        _ => "Dedicated GPU",
+                    }
+                }
+                card_idx = card_idx + 1u64
+            }
+        }
+
+        HardwareProfile {
+            ram_mb,
+            vram_mb,
+            gpu_name,
+            gpu_vendor,
+            cpu_cores,
+            unified_memory: false,
+        }
+    }
+}

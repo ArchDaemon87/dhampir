@@ -1,0 +1,499 @@
+namespace dhampir
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Category {
+    Coding,
+    Research,
+    Companion,
+    Math,
+    General,
+}
+
+pub fn category_name(c: Category) -> str {
+    match c {
+        Category.Coding => "Coding",
+        Category.Research => "Research",
+        Category.Companion => "Companion",
+        Category.Math => "Math",
+        Category.General => "General",
+    }
+}
+
+pub fn category_slug(c: Category) -> str {
+    match c {
+        Category.Coding => "coding",
+        Category.Research => "research",
+        Category.Companion => "companion",
+        Category.Math => "math",
+        Category.General => "general",
+    }
+}
+
+pub fn category_blurb(c: Category) -> str {
+    match c {
+        Category.Coding => "Writing code, debugging, explaining errors, and refactoring.",
+        Category.Research => "Summarizing long docs, comparing ideas, and deep reading.",
+        Category.Companion => "Friendly everyday chat, brainstorming, and journaling.",
+        Category.Math => "Step-by-step reasoning, proofs, statistics, and logic puzzles.",
+        Category.General => "All-around helper for writing, Q&A, and daily tasks.",
+    }
+}
+
+fn to_ascii_lower(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        buf.push_byte(lb)
+        i = i + 1u64
+    }
+    try { buf.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn parse_category(s: str) -> std.Option<Category> {
+    let lower = to_ascii_lower(s.trim())
+    if lower == "coding" || lower == "code" || lower == "dev" {
+        return .Some(Category.Coding)
+    }
+    if lower == "research" || lower == "reading" || lower == "docs" {
+        return .Some(Category.Research)
+    }
+    if lower == "companion" || lower == "chat" || lower == "friend" {
+        return .Some(Category.Companion)
+    }
+    if lower == "math" || lower == "reasoning" || lower == "logic" {
+        return .Some(Category.Math)
+    }
+    if lower == "general" || lower == "all-round" || lower == "everyday" {
+        return .Some(Category.General)
+    }
+    .None
+}
+
+pub struct ModelSpec {
+    id: str,
+    name: str,
+    creator: str,
+    origin_country: str,
+    category: Category,
+    params_label: str,
+    download_gb_x10: u64,
+    context_k: u64,
+    min_vram_mb: u64,
+    min_ram_mb: u64,
+    summary: str,
+    best_for: str,
+    tradeoff: str,
+    ollama_tag: str,
+    lmstudio_id: str,
+    huggingface_id: str,
+}
+
+pub fn clone_model(m: ModelSpec) -> ModelSpec {
+    ModelSpec {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        creator: m.creator.clone(),
+        origin_country: m.origin_country.clone(),
+        category: m.category,
+        params_label: m.params_label.clone(),
+        download_gb_x10: m.download_gb_x10,
+        context_k: m.context_k,
+        min_vram_mb: m.min_vram_mb,
+        min_ram_mb: m.min_ram_mb,
+        summary: m.summary.clone(),
+        best_for: m.best_for.clone(),
+        tradeoff: m.tradeoff.clone(),
+        ollama_tag: m.ollama_tag.clone(),
+        lmstudio_id: m.lmstudio_id.clone(),
+        huggingface_id: m.huggingface_id.clone(),
+    }
+}
+
+pub fn huggingface_url(m: ModelSpec) -> str {
+    "https://huggingface.co/${m.huggingface_id}"
+}
+
+pub fn format_gb_x10(gb_x10: u64) -> str {
+    let whole = gb_x10 / 10u64
+    let frac = gb_x10 % 10u64
+    "$whole.$frac GB"
+}
+
+pub fn format_mem_gb(mb: u64) -> str {
+    let tenths = (mb * 10u64) / 1024u64
+    let whole = tenths / 10u64
+    let frac = tenths % 10u64
+    if frac == 0u64 {
+        "$whole GB"
+    } else {
+        "$whole.$frac GB"
+    }
+}
+
+pub fn all_models() -> std.Vec<ModelSpec> {
+    let out = std.Vec.new<ModelSpec>()
+
+    // --- Coding ---
+    out.push(ModelSpec {
+        id: "qwen2.5-coder-1.5b",
+        name: "Qwen 2.5 Coder 1.5B",
+        creator: "Alibaba Cloud (Qwen)",
+        origin_country: "China",
+        category: Category.Coding,
+        params_label: "1.5B",
+        download_gb_x10: 10u64,
+        context_k: 32u64,
+        min_vram_mb: 2048u64,
+        min_ram_mb: 4096u64,
+        summary: "A tiny, speedy coding helper that runs comfortably on almost any laptop.",
+        best_for: "Quick syntax lookups, shell commands, short snippets, and autocomplete.",
+        tradeoff: "Not suited for large multi-file refactors or tricky architecture questions.",
+        ollama_tag: "qwen2.5-coder:1.5b",
+        lmstudio_id: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+        huggingface_id: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "qwen2.5-coder-7b",
+        name: "Qwen 2.5 Coder 7B",
+        creator: "Alibaba Cloud (Qwen)",
+        origin_country: "China",
+        category: Category.Coding,
+        params_label: "7B",
+        download_gb_x10: 47u64,
+        context_k: 32u64,
+        min_vram_mb: 6144u64,
+        min_ram_mb: 12288u64,
+        summary: "The sweet-spot local coding assistant: smart, fast, and reliable across many languages.",
+        best_for: "Writing functions, fixing bugs, explaining error messages, and writing unit tests.",
+        tradeoff: "Can lose track of details in very big projects compared to 14B-32B models.",
+        ollama_tag: "qwen2.5-coder:7b",
+        lmstudio_id: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+        huggingface_id: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "qwen2.5-coder-14b",
+        name: "Qwen 2.5 Coder 14B",
+        creator: "Alibaba Cloud (Qwen)",
+        origin_country: "China",
+        category: Category.Coding,
+        params_label: "14B",
+        download_gb_x10: 90u64,
+        context_k: 32u64,
+        min_vram_mb: 12288u64,
+        min_ram_mb: 20480u64,
+        summary: "A strong step up for serious day-to-day software work on mid-to-high-end hardware.",
+        best_for: "Multi-function refactors, tricky debugging, SQL queries, and code reviews.",
+        tradeoff: "Needs roughly 12 GB of VRAM for snappy responses.",
+        ollama_tag: "qwen2.5-coder:14b",
+        lmstudio_id: "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+        huggingface_id: "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "qwen2.5-coder-32b",
+        name: "Qwen 2.5 Coder 32B",
+        creator: "Alibaba Cloud (Qwen)",
+        origin_country: "China",
+        category: Category.Coding,
+        params_label: "32B",
+        download_gb_x10: 198u64,
+        context_k: 32u64,
+        min_vram_mb: 24576u64,
+        min_ram_mb: 36864u64,
+        summary: "Workstation-grade local coding model that rivals many cloud assistants.",
+        best_for: "Designing modules from scratch, deep debugging, and complex code migrations.",
+        tradeoff: "Heavy download and slow unless you have 24 GB+ VRAM or fast unified memory.",
+        ollama_tag: "qwen2.5-coder:32b",
+        lmstudio_id: "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF",
+        huggingface_id: "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF",
+    })
+
+    // --- Research ---
+    out.push(ModelSpec {
+        id: "llama3.2-3b",
+        name: "Llama 3.2 3B",
+        creator: "Meta",
+        origin_country: "United States",
+        category: Category.Research,
+        params_label: "3B",
+        download_gb_x10: 20u64,
+        context_k: 128u64,
+        min_vram_mb: 3072u64,
+        min_ram_mb: 6144u64,
+        summary: "Lightweight reader with a large context window for quick summaries on modest PCs.",
+        best_for: "Boiling down articles, drafting notes, and pulling key takeaways from text.",
+        tradeoff: "Shallow reasoning on dense technical or academic papers.",
+        ollama_tag: "llama3.2:3b",
+        lmstudio_id: "lmstudio-community/Llama-3.2-3B-Instruct-GGUF",
+        huggingface_id: "lmstudio-community/Llama-3.2-3B-Instruct-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "gemma3-12b",
+        name: "Gemma 3 12B",
+        creator: "Google",
+        origin_country: "United States",
+        category: Category.Research,
+        params_label: "12B",
+        download_gb_x10: 81u64,
+        context_k: 128u64,
+        min_vram_mb: 10240u64,
+        min_ram_mb: 16384u64,
+        summary: "Clear, thoughtful explainer with a huge memory for long documents and notes.",
+        best_for: "Comparing articles, synthesizing research notes, and plain-English explanations.",
+        tradeoff: "Needs around 10 GB VRAM to stay fast on very long documents.",
+        ollama_tag: "gemma3:12b",
+        lmstudio_id: "lmstudio-community/gemma-3-12b-it-GGUF",
+        huggingface_id: "lmstudio-community/gemma-3-12b-it-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "mistral-small-24b",
+        name: "Mistral Small 24B",
+        creator: "Mistral AI",
+        origin_country: "France",
+        category: Category.Research,
+        params_label: "24B",
+        download_gb_x10: 143u64,
+        context_k: 32u64,
+        min_vram_mb: 16384u64,
+        min_ram_mb: 28672u64,
+        summary: "Balanced powerhouse for structured synthesis, writing briefs, and careful reading.",
+        best_for: "Long-form analysis, literature reviews, and accurate structured summaries.",
+        tradeoff: "Large memory footprint; best on 16 GB+ GPUs or 32 GB+ RAM systems.",
+        ollama_tag: "mistral-small:24b",
+        lmstudio_id: "lmstudio-community/Mistral-Small-24B-Instruct-2501-GGUF",
+        huggingface_id: "lmstudio-community/Mistral-Small-24B-Instruct-2501-GGUF",
+    })
+
+    // --- Companion ---
+    out.push(ModelSpec {
+        id: "gemma3-4b",
+        name: "Gemma 3 4B",
+        creator: "Google",
+        origin_country: "United States",
+        category: Category.Companion,
+        params_label: "4B",
+        download_gb_x10: 33u64,
+        context_k: 128u64,
+        min_vram_mb: 4096u64,
+        min_ram_mb: 8192u64,
+        summary: "Warm, approachable, and fast conversational partner that runs easily on home PCs.",
+        best_for: "Everyday chatting, brainstorming ideas, journaling, and friendly Q&A.",
+        tradeoff: "Keeps things simple; less capable on hard coding or advanced math.",
+        ollama_tag: "gemma3:4b",
+        lmstudio_id: "lmstudio-community/gemma-3-4b-it-GGUF",
+        huggingface_id: "lmstudio-community/gemma-3-4b-it-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "llama3.1-8b",
+        name: "Llama 3.1 8B",
+        creator: "Meta",
+        origin_country: "United States",
+        category: Category.Companion,
+        params_label: "8B",
+        download_gb_x10: 49u64,
+        context_k: 128u64,
+        min_vram_mb: 6144u64,
+        min_ram_mb: 12288u64,
+        summary: "A classic, natural-sounding conversational model with great memory for long chats.",
+        best_for: "Storytelling, roleplay, bouncing ideas around, and everyday conversation.",
+        tradeoff: "Slightly more verbose than newer small models.",
+        ollama_tag: "llama3.1:8b",
+        lmstudio_id: "lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF",
+        huggingface_id: "lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "nemo-12b",
+        name: "Mistral Nemo 12B",
+        creator: "Mistral AI & NVIDIA",
+        origin_country: "France / United States",
+        category: Category.Companion,
+        params_label: "12B",
+        download_gb_x10: 71u64,
+        context_k: 128u64,
+        min_vram_mb: 10240u64,
+        min_ram_mb: 16384u64,
+        summary: "Expressive, creative, and personable model popular for long, engaging conversations.",
+        best_for: "Creative writing, dialogue, planning trips, and relaxed back-and-forth chat.",
+        tradeoff: "Needs more memory than 4B-8B chat models.",
+        ollama_tag: "mistral-nemo:12b",
+        lmstudio_id: "lmstudio-community/Mistral-Nemo-Instruct-2407-GGUF",
+        huggingface_id: "lmstudio-community/Mistral-Nemo-Instruct-2407-GGUF",
+    })
+
+    // --- Math ---
+    out.push(ModelSpec {
+        id: "deepseek-r1-1.5b",
+        name: "DeepSeek R1 Distill 1.5B",
+        creator: "DeepSeek",
+        origin_country: "China",
+        category: Category.Math,
+        params_label: "1.5B",
+        download_gb_x10: 11u64,
+        context_k: 32u64,
+        min_vram_mb: 2048u64,
+        min_ram_mb: 4096u64,
+        summary: "Shows its step-by-step thinking even on very small laptops.",
+        best_for: "Basic algebra, homework walkthroughs, and simple logic puzzles.",
+        tradeoff: "Still makes occasional arithmetic slips—double-check important numbers.",
+        ollama_tag: "deepseek-r1:1.5b",
+        lmstudio_id: "lmstudio-community/DeepSeek-R1-Distill-Qwen-1.5B-GGUF",
+        huggingface_id: "lmstudio-community/DeepSeek-R1-Distill-Qwen-1.5B-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "deepseek-r1-8b",
+        name: "DeepSeek R1 Distill 8B",
+        creator: "DeepSeek",
+        origin_country: "China",
+        category: Category.Math,
+        params_label: "8B",
+        download_gb_x10: 49u64,
+        context_k: 32u64,
+        min_vram_mb: 6144u64,
+        min_ram_mb: 12288u64,
+        summary: "Strong reasoning model that thinks through problems before giving a final answer.",
+        best_for: "Calculus, word problems, statistics, and breaking down tricky logic.",
+        tradeoff: "Takes a few extra seconds because it writes out its reasoning first.",
+        ollama_tag: "deepseek-r1:8b",
+        lmstudio_id: "lmstudio-community/DeepSeek-R1-Distill-Llama-8B-GGUF",
+        huggingface_id: "lmstudio-community/DeepSeek-R1-Distill-Llama-8B-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "deepseek-r1-14b",
+        name: "DeepSeek R1 Distill 14B",
+        creator: "DeepSeek",
+        origin_country: "China",
+        category: Category.Math,
+        params_label: "14B",
+        download_gb_x10: 90u64,
+        context_k: 32u64,
+        min_vram_mb: 12288u64,
+        min_ram_mb: 20480u64,
+        summary: "High-accuracy local reasoner for serious math, science, and engineering questions.",
+        best_for: "Proofs, probability, physics problems, and careful multi-step analysis.",
+        tradeoff: "Slower and heavier; needs ~12 GB VRAM for comfortable speed.",
+        ollama_tag: "deepseek-r1:14b",
+        lmstudio_id: "lmstudio-community/DeepSeek-R1-Distill-Qwen-14B-GGUF",
+        huggingface_id: "lmstudio-community/DeepSeek-R1-Distill-Qwen-14B-GGUF",
+    })
+
+    // --- General ---
+    out.push(ModelSpec {
+        id: "qwen3-8b",
+        name: "Qwen 3 8B",
+        creator: "Alibaba Cloud (Qwen)",
+        origin_country: "China",
+        category: Category.General,
+        params_label: "8B",
+        download_gb_x10: 52u64,
+        context_k: 40u64,
+        min_vram_mb: 6144u64,
+        min_ram_mb: 12288u64,
+        summary: "Great default starter model: versatile, crisp writing, and solid at everyday tasks.",
+        best_for: "Emails, brainstorming, light coding, summaries, and learning new topics.",
+        tradeoff: "Specialized models beat it slightly on pure coding or deep math.",
+        ollama_tag: "qwen3:8b",
+        lmstudio_id: "Qwen/Qwen3-8B-GGUF",
+        huggingface_id: "Qwen/Qwen3-8B-GGUF",
+    })
+    out.push(ModelSpec {
+        id: "gemma3-27b",
+        name: "Gemma 3 27B",
+        creator: "Google",
+        origin_country: "United States",
+        category: Category.General,
+        params_label: "27B",
+        download_gb_x10: 170u64,
+        context_k: 128u64,
+        min_vram_mb: 20480u64,
+        min_ram_mb: 32768u64,
+        summary: "Flagship all-rounder for powerful desktops that want quality across every category.",
+        best_for: "Writing, deep Q&A, research synthesis, and nuanced everyday help.",
+        tradeoff: "Big download; shines on 20 GB+ GPUs or high-RAM workstations.",
+        ollama_tag: "gemma3:27b",
+        lmstudio_id: "lmstudio-community/gemma-3-27b-it-GGUF",
+        huggingface_id: "lmstudio-community/gemma-3-27b-it-GGUF",
+    })
+
+    out
+}
+
+pub fn find_model(id: str) -> std.Option<ModelSpec> {
+    let models = all_models()
+    let target = to_ascii_lower(id.trim())
+    for m in models {
+        if to_ascii_lower(m.id) == target || to_ascii_lower(m.ollama_tag) == target {
+            return .Some(clone_model(m))
+        }
+    }
+    .None
+}
+
+pub fn filter_by_category(models: std.Vec<ModelSpec>, cat: Category) -> std.Vec<ModelSpec> {
+    let out = std.Vec.new<ModelSpec>()
+    for m in models {
+        if m.category == cat {
+            out.push(clone_model(m))
+        }
+    }
+    out
+}
+
+fn contains_ignore_ascii_case(haystack: str, needle: str) -> bool {
+    if needle.is_empty() {
+        return true
+    }
+    let h_len = haystack.len()
+    let n_len = needle.len()
+    if n_len > h_len {
+        return false
+    }
+    let i: u64 = 0u64
+    while i + n_len <= h_len {
+        let j: u64 = 0u64
+        let matched = true
+        while j < n_len {
+            let hb = haystack.byte(i + j)
+            let nb = needle.byte(j)
+            let hl = if hb >= 65u8 && hb <= 90u8 { hb + 32u8 } else { hb }
+            let nl = if nb >= 65u8 && nb <= 90u8 { nb + 32u8 } else { nb }
+            if hl != nl {
+                matched = false
+                break
+            }
+            j = j + 1u64
+        }
+        if matched {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn search_models(models: std.Vec<ModelSpec>, query: str) -> std.Vec<ModelSpec> {
+    let q = query.trim()
+    let out = std.Vec.new<ModelSpec>()
+    if q.is_empty() {
+        for m in models {
+            out.push(clone_model(m))
+        }
+        return out
+    }
+    for m in models {
+        let cat = category_name(m.category)
+        if contains_ignore_ascii_case(m.id, q)
+            || contains_ignore_ascii_case(m.name, q)
+            || contains_ignore_ascii_case(m.ollama_tag, q)
+            || contains_ignore_ascii_case(m.params_label, q)
+            || contains_ignore_ascii_case(m.creator, q)
+            || contains_ignore_ascii_case(m.origin_country, q)
+            || contains_ignore_ascii_case(cat, q)
+            || contains_ignore_ascii_case(m.summary, q)
+            || contains_ignore_ascii_case(m.best_for, q) {
+            out.push(clone_model(m))
+        }
+    }
+    out
+}

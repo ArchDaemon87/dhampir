@@ -1,0 +1,166 @@
+namespace dhampir
+
+@derive(Copy, std.Eq, std.Show)
+pub enum FitTier {
+    GreatFit,
+    GoodFit,
+    TightFit,
+    TooLarge,
+}
+
+pub fn fit_label(f: FitTier) -> str {
+    match f {
+        FitTier.GreatFit => "GREAT FIT",
+        FitTier.GoodFit => "GOOD FIT",
+        FitTier.TightFit => "TIGHT FIT",
+        FitTier.TooLarge => "TOO LARGE",
+    }
+}
+
+pub fn fit_rank(f: FitTier) -> u64 {
+    match f {
+        FitTier.GreatFit => 0u64,
+        FitTier.GoodFit => 1u64,
+        FitTier.TightFit => 2u64,
+        FitTier.TooLarge => 3u64,
+    }
+}
+
+pub struct Recommendation {
+    model: ModelSpec,
+    fit: FitTier,
+    run_mode: str,
+    reason: str,
+}
+
+pub fn evaluate_fit(hw: HardwareProfile, m: ModelSpec) -> Recommendation {
+    // Reserve ~25% OS/desktop headroom on unified-memory machines.
+    let vram = if hw.unified_memory { (hw.ram_mb * 3u64) / 4u64 } else { hw.vram_mb }
+    let total_ram = hw.ram_mb
+
+    // Full GPU offload with comfortable headroom
+    if vram > 0u64 && vram >= m.min_vram_mb + 2048u64 {
+        let v_str = format_mem_gb(vram)
+        let req_str = format_mem_gb(m.min_vram_mb)
+        let mode = if hw.unified_memory { "Unified Memory" } else { "Full GPU" }
+        return Recommendation {
+            model: clone_model(m),
+            fit: FitTier.GreatFit,
+            run_mode: mode,
+            reason: "Fits completely in your $v_str usable memory (needs ~$req_str) with room to spare for fast replies.",
+        }
+    }
+
+    // Full GPU offload, snug but fine
+    if vram > 0u64 && vram >= m.min_vram_mb {
+        let v_str = format_mem_gb(vram)
+        let req_str = format_mem_gb(m.min_vram_mb)
+        let mode = if hw.unified_memory { "Unified Memory" } else { "Full GPU" }
+        return Recommendation {
+            model: clone_model(m),
+            fit: FitTier.GoodFit,
+            run_mode: mode,
+            reason: "Fits in your $v_str usable memory (needs ~$req_str). Close heavy browser tabs/games for best speed.",
+        }
+    }
+
+    // Split GPU + CPU RAM (only applies to discrete GPUs)
+    if !hw.unified_memory && vram > 0u64 && total_ram >= m.min_ram_mb {
+        let r_str = format_mem_gb(total_ram)
+        return Recommendation {
+            model: clone_model(m),
+            fit: FitTier.TightFit,
+            run_mode: "GPU + CPU split",
+            reason: "Bigger than your GPU memory alone, so it will spill into your $r_str system RAM. Usable, just slower.",
+        }
+    }
+
+    // Tight fit on unified memory
+    if hw.unified_memory && total_ram >= m.min_ram_mb {
+        let r_str = format_mem_gb(total_ram)
+        return Recommendation {
+            model: clone_model(m),
+            fit: FitTier.TightFit,
+            run_mode: "Unified Memory (tight)",
+            reason: "Leaves limited OS headroom in your $r_str unified memory. Close other heavy apps for smoother use.",
+        }
+    }
+
+    // CPU-only with comfortable RAM
+    if vram == 0u64 && total_ram >= m.min_ram_mb + 4096u64 {
+        let r_str = format_mem_gb(total_ram)
+        let req_str = format_mem_gb(m.min_ram_mb)
+        return Recommendation {
+            model: clone_model(m),
+            fit: FitTier.GoodFit,
+            run_mode: "CPU / System RAM",
+            reason: "No GPU needed here—your $r_str RAM easily covers ~$req_str. Expect steady, readable typing speed.",
+        }
+    }
+
+    // CPU-only, snug RAM
+    if vram == 0u64 && total_ram >= m.min_ram_mb {
+        let r_str = format_mem_gb(total_ram)
+        return Recommendation {
+            model: clone_model(m),
+            fit: FitTier.TightFit,
+            run_mode: "CPU / System RAM",
+            reason: "Fits inside your $r_str RAM, though multitasking while chatting may feel sluggish.",
+        }
+    }
+
+    // Too large for current memory
+    let req_str = format_mem_gb(m.min_ram_mb)
+    let have_str = format_mem_gb(total_ram)
+    Recommendation {
+        model: clone_model(m),
+        fit: FitTier.TooLarge,
+        run_mode: "Not recommended",
+        reason: "Needs ~$req_str RAM (or matching GPU memory), and this machine has $have_str. Pick a smaller model for smooth use.",
+    }
+}
+
+pub fn recommend_models(hw: HardwareProfile, models: std.Vec<ModelSpec>) -> std.Vec<Recommendation> {
+    let recs = std.Vec.new<Recommendation>()
+    for m in models {
+        recs.push(evaluate_fit(hw, m))
+    }
+    // Stable insertion sort: GreatFit -> TooLarge, stronger first, then id tie-break.
+    let n = recs.len()
+    let i: u64 = 1u64
+    while i < n {
+        let cur = clone_rec(recs[i])
+        let cur_rank = fit_rank(cur.fit)
+        let j = i
+        while j > 0u64 {
+            let pr = fit_rank(recs[j - 1u64].fit)
+            let before = if cur_rank < pr {
+                true
+            } else if cur_rank == pr && cur.model.min_vram_mb > recs[j - 1u64].model.min_vram_mb {
+                true
+            } else if cur_rank == pr && cur.model.min_vram_mb == recs[j - 1u64].model.min_vram_mb && cur.model.id < recs[j - 1u64].model.id {
+                true
+            } else {
+                false
+            }
+            if !before {
+                break
+            }
+            let prev = clone_rec(recs[j - 1u64])
+            try { let _ = std.Vec.replace(mut recs, j, move prev)? } catch { std.NotFound { .. } => () }
+            j = j - 1u64
+        }
+        try { let _ = std.Vec.replace(mut recs, j, move cur)? } catch { std.NotFound { .. } => () }
+        i = i + 1u64
+    }
+    recs
+}
+
+fn clone_rec(r: Recommendation) -> Recommendation {
+    Recommendation {
+        model: clone_model(r.model),
+        fit: r.fit,
+        run_mode: r.run_mode.clone(),
+        reason: r.reason.clone(),
+    }
+}
