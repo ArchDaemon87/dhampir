@@ -230,7 +230,7 @@ fn handle_hf_search(raw_query: str) -> http.Response needs { std.sys.Process } {
 }
 
 fn sanitize_hf_repo(raw: str) -> str {
-    let s = raw.trim()
+    let s = raw.trim().replace("%2F", "/").replace("%2f", "/")
     let out = std.bytes.Bytes.new()
     let i: u64 = 0u64
     let n = s.len()

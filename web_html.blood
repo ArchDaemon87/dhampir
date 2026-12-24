@@ -146,6 +146,7 @@ pub fn web_index_html() -> str {
   .badge.GOOD\ FIT { background: rgba(124,196,250,.15); color: var(--good); border: 1px solid rgba(124,196,250,.28); }
   .badge.TIGHT\ FIT { background: rgba(245,201,107,.15); color: var(--tight); border: 1px solid rgba(245,201,107,.28); }
   .badge.TOO\ LARGE { background: rgba(154,150,171,.15); color: var(--large); border: 1px solid rgba(154,150,171,.28); }
+  .badge.CHECK\ SIZE { background: rgba(217,184,140,.14); color: var(--gold); border: 1px solid rgba(217,184,140,.30); }
 
   .detail {
     width: 410px; max-width: 45vw;
@@ -846,10 +847,13 @@ function estimateFitForBytes(bytes) {
 }
 
 function estimateFitFromName(repoId) {
-  const m = String(repoId).match(/(\d+(?:\.\d+)?)b/i);
+  // Only inspect the model name (after '/') so usernames like "0bserverx" don't match "0b".
+  const modelName = String(repoId || '').split('/').pop();
+  const m = modelName.match(/(?:^|[-_.\s])(\d+(?:\.\d+)?)b(?:$|[-_.\s])/i);
   if (!m) return null;
   const params = parseFloat(m[1]);
-  const isQ3 = /iq3|q3/i.test(repoId);
+  if (!params || params <= 0) return null;
+  const isQ3 = /iq3|q3/i.test(modelName);
   const estBytes = params * (isQ3 ? 0.52 : 0.68) * 1024 * 1024 * 1024;
   return estimateFitForBytes(estBytes);
 }
@@ -964,7 +968,12 @@ async function searchHF() {
     $('#hf-status').textContent = items.length ? `Showing ${items.length} popular GGUF models from Hugging Face Hub with plain-English breakdowns.` : 'No models found. Try another search.';
     $('#hf-results').innerHTML = items.map(m => {
       const est = estimateFitFromName(m.id);
-      const badge = est ? `<span class="badge ${esc(est.fit)}">${esc(est.fit)}</span>` : '';
+      const badge = est
+        ? `<span class="badge ${esc(est.fit)}">${esc(est.fit)}</span>`
+        : `<span class="badge CHECK SIZE">CHECK SIZE</span>`;
+      const estLine = est
+        ? `<div style="font-size:11.5px;color:var(--muted);">Est. ${est.mode} (~${est.gb.toFixed(1)} GB)</div>`
+        : `<div style="font-size:11.5px;color:var(--gold);">Size not in name — click below to check exact files.</div>`;
       return `
       <div class="card" style="display:flex;flex-direction:column;gap:6px;">
         <div class="card-top" style="align-items:flex-start;">
@@ -973,7 +982,7 @@ async function searchHF() {
         </div>
         <div class="card-meta" style="margin:0;">Downloads: ${(m.downloads||0).toLocaleString()} · Likes: ${(m.likes||0).toLocaleString()}</div>
         <div class="card-sum" style="font-size:12.5px;">${esc(summarizeFromName(m.id))}</div>
-        ${est ? `<div style="font-size:11.5px;color:var(--muted);">Est. ${est.mode} (~${est.gb.toFixed(1)} GB)</div>` : ''}
+        ${estLine}
         <div class="code-box" style="margin-top:2px;">ollama run hf.co/${esc(m.id)}</div>
         <div class="code-box">lms get ${esc(m.id)}</div>
         <button class="btn primary" style="margin-top:4px;font-size:12px;" data-inspect="${esc(m.id)}">Check Exact File Sizes &amp; Breakdown</button>
