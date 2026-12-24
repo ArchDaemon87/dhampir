@@ -58,3 +58,4 @@ Meet **Daphne**, Dhampir's friendly half-vampire mascot:
 - Promotional illustration: [`assets/daphne-promo.jpg`](assets/daphne-promo.jpg)
 - Chibi illustration (ASCII-friendly): [`assets/daphne-chibi.jpg`](assets/daphne-chibi.jpg)
 - Terminal ASCII art: [`assets/daphne-ascii.txt`](assets/daphne-ascii.txt)
+- App icon (512×512 PNG & JPEG): [`assets/dhampir.png`](assets/dhampir.png) / [`assets/daphne-icon.jpg`](assets/daphne-icon.jpg)
