@@ -1,6 +1,6 @@
 Package {
     name: "dhampir"
-    version: "0.1.0"
+    version: "0.1.0-beta"
     entry: "dhampir.main"
     deps: [
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }

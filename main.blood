@@ -450,7 +450,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         } else if verb == "run" || verb == "chat" {
             cmd_run(args)
         } else if verb == "--version" || verb == "-v" || verb == "version" {
-            say("dhampir 0.1.0 (written in Blood)")
+            say("dhampir 0.1.0-beta (written in Blood)")
             0u8
         } else if verb == "help" || verb == "--help" || verb == "-h" {
             cmd_help()
