@@ -205,6 +205,20 @@ pub fn web_index_html() -> str {
   }
   .hf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; overflow-y: auto; padding-right: 4px; }
 
+  /* Wiki & Will-This-Run Styles */
+  .chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .name-chip { background: rgba(28, 22, 40, 0.92); border: 1px solid rgba(219,84,114,.38); border-radius: 10px; padding: 8px 12px; min-width: 120px; }
+  .name-chip .tok { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; color: var(--accent); font-size: 13px; }
+  .name-chip .kind { font-size: 10px; text-transform: uppercase; letter-spacing: .7px; color: var(--gold); margin-top: 2px; }
+  .name-chip .desc { font-size: 12px; color: var(--text); margin-top: 4px; line-height: 1.38; }
+  .wiki-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 12px; }
+  .wiki-item { border-top: 1px solid var(--border); padding: 7px 0; font-size: 13px; line-height: 1.45; }
+  .wiki-item:first-of-type { border-top: none; }
+  .wiki-item code { background: rgba(10,8,16,.8); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; color: var(--accent); font-size: 12px; }
+  .verdict-box { background: var(--surface); backdrop-filter: blur(12px); border: 1px solid var(--accent); border-radius: var(--radius); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  .file-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 10px; background: rgba(10,8,16,.72); border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; }
+  .file-row .fname { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
   /* Desktop-Pet Daphne (real transparent chibi sprites!) */
   .daphne-pet { position: fixed; right: 20px; bottom: 10px; display: flex; flex-direction: column; align-items: flex-end; z-index: 50; pointer-events: none; }
   .daphne-bubble { background: var(--surface-hi); border: 1px solid var(--accent); color: var(--text); font-size: 12px; padding: 7px 11px; border-radius: 12px; margin-bottom: 4px; max-width: 230px; box-shadow: 0 8px 24px rgba(0,0,0,.45); opacity: 0; transform: translateY(6px); transition: .25s ease; }
@@ -266,6 +280,8 @@ pub fn web_index_html() -> str {
       <button class="tab" data-tab="chat">Chat</button>
       <button class="tab" data-tab="history">Saved Chats</button>
       <button class="tab" data-tab="hf">Hugging Face Hub</button>
+      <button class="tab" data-tab="check">Will this run?</button>
+      <button class="tab" data-tab="wiki">Wiki</button>
     </div>
     <button class="btn" id="btn-rescan">Rescan Hardware</button>
   </nav>
@@ -319,8 +335,72 @@ pub fn web_index_html() -> str {
         <input class="search-input" id="hf-search" placeholder="Search live GGUF models on Hugging Face (e.g. llama, qwen, mistral, coder)..." />
         <button class="btn primary" id="btn-hf-search">Search Hugging Face</button>
       </div>
-      <div id="hf-status" style="font-size:13px;color:var(--muted);">Search thousands of community GGUF models live from Hugging Face Hub.</div>
+      <div id="hf-status" style="font-size:13px;color:var(--muted);">Search thousands of community GGUF models live from Hugging Face Hub — each card includes a plain-English breakdown and fit estimate!</div>
       <div class="hf-grid" id="hf-results"></div>
+    </section>
+
+    <!-- Will This Run? View (Social Media Link Checker) -->
+    <section class="view list-view" id="view-check">
+      <div class="card" style="cursor:default;">
+        <div class="card-title">Will this run on my computer?</div>
+        <div class="card-meta" style="margin-bottom:10px;">Found a model on X/Twitter, Reddit, Discord, or YouTube? Paste its Hugging Face link (or just <code>owner/repo</code>) below and Dhampir will check its real file sizes against your hardware and explain every part of its name in plain English.</div>
+        <div class="filters">
+          <input class="search-input" id="check-url" placeholder="e.g. https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF" />
+          <button class="btn primary" id="btn-check-run">Check Fit</button>
+        </div>
+      </div>
+      <div id="check-result"></div>
+    </section>
+
+    <!-- Wiki / Model Name Decoder View -->
+    <section class="view list-view" id="view-wiki">
+      <div class="card" style="cursor:default;">
+        <div class="card-title">Interactive Model Name Decoder</div>
+        <div class="card-meta" style="margin-bottom:8px;">Type or paste any confusing AI model name below to break every single piece into plain English.</div>
+        <div class="filters">
+          <input class="search-input" id="wiki-input" value="gemma-4-12B-it-heretic-GGUF" placeholder="Paste any model name..." />
+          <button class="btn" data-ex="gemma-4-12B-it-heretic-GGUF">Gemma 4 Heretic</button>
+          <button class="btn" data-ex="Ministral-3-14B-Instruct-2512-Q4_K_M">Ministral 3 14B</button>
+          <button class="btn" data-ex="Qwen4-35B-A3B-IQ4_XS">Qwen4 35B A3B</button>
+          <button class="btn" data-ex="DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF">DeepSeek V4.1 Flash</button>
+        </div>
+        <div class="chip-row" id="wiki-chips"></div>
+      </div>
+      <div class="wiki-grid">
+        <div class="card" style="cursor:default;">
+          <div class="sec-label">Model Families &amp; Origins</div>
+          <div class="wiki-item"><code>Gemma</code> — Google's open-weight family (United States). Great for chat, reading, and everyday help.</div>
+          <div class="wiki-item"><code>Llama</code> — Meta's flagship open-weight family (United States). Very widely supported.</div>
+          <div class="wiki-item"><code>Qwen</code> — Alibaba Cloud's family (China). Top-tier for coding, math, and multilingual tasks.</div>
+          <div class="wiki-item"><code>Mistral</code> / <code>Ministral</code> / <code>MN</code> — Mistral AI (France). <code>MN</code> means Mistral Nemo (12B base).</div>
+          <div class="wiki-item"><code>DeepSeek</code> — DeepSeek (China). Famous for step-by-step reasoning (<code>R1</code>) and fast models.</div>
+        </div>
+        <div class="card" style="cursor:default;">
+          <div class="sec-label">Sizes &amp; Mixture-of-Experts</div>
+          <div class="wiki-item"><code>1.5B</code> / <code>3B</code> / <code>4B</code> — Tiny &amp; super fast. Runs on almost any laptop (even CPU-only).</div>
+          <div class="wiki-item"><code>7B</code> / <code>8B</code> — The home-PC sweet spot. Smart and fast on 6–8 GB VRAM GPUs.</div>
+          <div class="wiki-item"><code>12B</code> / <code>14B</code> — Noticeably smarter. Great fit for 10–12 GB VRAM GPUs.</div>
+          <div class="wiki-item"><code>24B</code>–<code>35B</code> — Heavyweight models. Best on 16–24 GB+ GPUs or 32 GB+ RAM.</div>
+          <div class="wiki-item"><code>A3B</code> — "Active 3B" (Mixture-of-Experts). Huge knowledge, but only 3B wakes up per word—much faster than a regular 35B!</div>
+        </div>
+        <div class="card" style="cursor:default;">
+          <div class="sec-label">Compression &amp; File Formats</div>
+          <div class="wiki-item"><code>GGUF</code> — The standard single-file format used by Ollama, LM Studio, and llama.cpp.</div>
+          <div class="wiki-item"><code>Q3</code> / <code>Q4</code> / <code>Q4_K_M</code> — Compression level. <code>Q4_K_M</code> is the gold-standard balance of quality and size; <code>Q3</code> is smaller with slight quality loss.</div>
+          <div class="wiki-item"><code>IQ3</code> / <code>IQ4</code> — Smarter "importance matrix" compression. Squeezes models smaller while keeping more brainpower.</div>
+          <div class="wiki-item"><code>Q6</code> / <code>Q8</code> / <code>F16</code> — Very light or no compression. Huge files; usually only needed on big workstations.</div>
+          <div class="wiki-item"><code>GSQ</code> / <code>RCO</code> / <code>UD</code> — Special modern compression recipes for squeezing large models cleanly.</div>
+        </div>
+        <div class="card" style="cursor:default;">
+          <div class="sec-label">Behavior &amp; Community Tags</div>
+          <div class="wiki-item"><code>it</code> / <code>Instruct</code> — Trained to follow directions and chat with you (pick these over raw "base" models!).</div>
+          <div class="wiki-item"><code>Coder</code> — Specially trained for writing, fixing, and explaining code.</div>
+          <div class="wiki-item"><code>R1</code> / <code>Distill</code> / <code>Thinking</code> — Pauses to think step-by-step before answering (great for math &amp; logic).</div>
+          <div class="wiki-item"><code>Flash</code> / <code>Mini</code> / <code>Next</code> — Faster, lighter, or next-preview versions built for speed.</div>
+          <div class="wiki-item"><code>Heretic</code> / <code>Abliterated</code> / <code>Uncensored</code> — Community edits that remove extra refusals for open-ended writing and roleplay.</div>
+          <div class="wiki-item"><code>2512</code> / <code>1214</code> / <code>2407</code> — Release date stamps (usually Year-Month like Dec 2025, or Month-Day).</div>
+        </div>
+      </div>
     </section>
   </main>
 </div>
@@ -422,6 +502,7 @@ function switchTab(name) {
   $(`#view-${name}`).classList.add('active');
   if (name === 'history') renderHistory();
   if (name === 'chat') renderChat();
+  if (name === 'wiki') renderWikiDecoder();
 }
 $$('.tabs .tab').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 
@@ -707,6 +788,171 @@ function renderHistory() {
   }));
 }
 
+function decodeModelName(raw) {
+  const parts = String(raw || '').split('/').pop().split(/[-_.\s:]+/).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    const tok = parts[i];
+    const lo = tok.toLowerCase();
+    if (lo === 'gemma') out.push({ tok, kind: 'Family', desc: "Google's open-weight model family (United States)." });
+    else if (lo === 'llama') out.push({ tok, kind: 'Family', desc: "Meta's open-weight model family (United States)." });
+    else if (lo === 'qwen' || /^qwen\d/.test(lo)) out.push({ tok, kind: 'Family', desc: "Alibaba Cloud's Qwen family (China), great for coding & general tasks." });
+    else if (lo === 'mistral' || lo === 'ministral') out.push({ tok, kind: 'Family', desc: "Mistral AI's model family (France)." });
+    else if (lo === 'mn') out.push({ tok, kind: 'Family', desc: "Short for Mistral Nemo — a popular 12B base model from France." });
+    else if (lo === 'deepseek') out.push({ tok, kind: 'Family', desc: "DeepSeek's model family (China), known for reasoning and speed." });
+    else if (lo === 'inkling') out.push({ tok, kind: 'Family', desc: "Community/open model series tuned for compact everyday use." });
+    else if (/^\d+(\.\d+)?b$/i.test(tok)) out.push({ tok, kind: 'Size', desc: `About ${tok.slice(0,-1)} billion parameters — bigger means smarter, but needs more memory.` });
+    else if (/^a\d+(\.\d+)?b$/i.test(tok)) out.push({ tok, kind: 'Active Size (MoE)', desc: `Only ${tok.slice(1,-1)}B wakes up per word! Much faster than its total size suggests.` });
+    else if (lo === 'it' || lo === 'instruct') out.push({ tok, kind: 'Chat Tuning', desc: 'Instruction-tuned to follow directions and hold a helpful conversation.' });
+    else if (lo === 'heretic' || lo === 'abliterated' || lo === 'uncensored' || lo === 'unbound') out.push({ tok, kind: 'Community Edit', desc: 'Edited to reduce unnecessary refusals for open-ended writing and roleplay.' });
+    else if (lo === 'gguf') out.push({ tok, kind: 'Format', desc: 'Standard single-file format for Ollama, LM Studio, and llama.cpp.' });
+    else if (lo === 'coder' || lo === 'code') out.push({ tok, kind: 'Specialty', desc: 'Specifically trained for writing, fixing, and explaining code.' });
+    else if (lo === 'r1' || lo === 'thinking') out.push({ tok, kind: 'Reasoning', desc: 'Thinks step-by-step before replying — great for math, logic, and puzzles.' });
+    else if (lo === 'distill') out.push({ tok, kind: 'Compression', desc: 'A smaller model trained to imitate a much larger, smarter teacher model.' });
+    else if (lo === 'flash' || lo === 'mini' || lo === 'nano' || lo === 'next') out.push({ tok, kind: 'Variant', desc: 'Faster, lighter, or preview variant built for quick responses.' });
+    else if (lo === 'lora') out.push({ tok, kind: 'Adapter', desc: 'A lightweight fine-tune layer merged onto a base model.' });
+    else if (/^(i?q\d|f16|bf16|ud|gsq|rco|k|m|s|xs)$/i.test(tok)) out.push({ tok, kind: 'Compression', desc: 'Quantization/compression setting balancing download size, memory, and quality.' });
+    else if (/^v?\d+(\.\d+)?$/.test(tok) && tok.length <= 4) out.push({ tok, kind: 'Version', desc: `Generation or version number (${tok}) of this model family.` });
+    else if (/^\d{4}$/.test(tok)) out.push({ tok, kind: 'Date Stamp', desc: `Release date code (${tok}) — usually Year/Month or Month/Day.` });
+    else out.push({ tok, kind: 'Name / Tag', desc: 'Specific tune, merge, or edition name chosen by the creator.' });
+  }
+  return out;
+}
+
+function summarizeFromName(repoId) {
+  const chips = decodeModelName(repoId);
+  const parts = [];
+  const fam = chips.find(c => c.kind === 'Family');
+  const sz = chips.find(c => c.kind === 'Size');
+  const act = chips.find(c => c.kind === 'Active Size (MoE)');
+  const spec = chips.find(c => c.kind === 'Specialty' || c.kind === 'Reasoning' || c.kind === 'Community Edit');
+  if (fam) parts.push(fam.desc);
+  if (sz) parts.push(act ? `${sz.tok} total (${act.tok.slice(1)} active per word).` : `${sz.tok} parameters.`);
+  if (spec) parts.push(spec.desc);
+  return parts.length ? parts.join(' ') : 'Community GGUF model hosted on Hugging Face Hub.';
+}
+
+function estimateFitForBytes(bytes) {
+  const hw = state.data?.hardware || { ram_mb: 16384, vram_mb: 0 };
+  const gb = bytes / (1024 * 1024 * 1024);
+  const needMb = (bytes / (1024 * 1024)) * 1.18 + 600;
+  const vram = hw.unified_memory ? hw.ram_mb * 0.75 : hw.vram_mb;
+  if (vram > 0 && vram >= needMb + 1500) return { fit: 'GREAT FIT', gb, mode: 'Full GPU', reason: `Fits comfortably inside your ${(vram/1024).toFixed(1)} GB GPU memory (~${gb.toFixed(1)} GB file) with headroom for fast replies.` };
+  if (vram > 0 && vram >= needMb) return { fit: 'GOOD FIT', gb, mode: 'Full GPU', reason: `Fits inside your ${(vram/1024).toFixed(1)} GB GPU memory (~${gb.toFixed(1)} GB file). Close heavy apps for best speed.` };
+  if (vram > 0 && hw.ram_mb >= needMb) return { fit: 'TIGHT FIT', gb, mode: 'GPU + CPU split', reason: `Bigger than your ${(vram/1024).toFixed(1)} GB VRAM alone, so it will spill into your ${(hw.ram_mb/1024).toFixed(1)} GB RAM. Usable, just slower.` };
+  if (vram === 0 && hw.ram_mb >= needMb + 4096) return { fit: 'GOOD FIT', gb, mode: 'CPU / System RAM', reason: `Fits comfortably in your ${(hw.ram_mb/1024).toFixed(1)} GB RAM (~${gb.toFixed(1)} GB file).` };
+  if (hw.ram_mb >= needMb) return { fit: 'TIGHT FIT', gb, mode: 'CPU / System RAM', reason: `Fits in your ${(hw.ram_mb/1024).toFixed(1)} GB RAM, though multitasking may feel sluggish.` };
+  return { fit: 'TOO LARGE', gb, mode: 'Not recommended', reason: `Needs more memory than this machine has (${(hw.ram_mb/1024).toFixed(1)} GB RAM, ${(vram/1024).toFixed(1)} GB VRAM). Try a smaller quant or model.` };
+}
+
+function estimateFitFromName(repoId) {
+  const m = String(repoId).match(/(\d+(?:\.\d+)?)b/i);
+  if (!m) return null;
+  const params = parseFloat(m[1]);
+  const isQ3 = /iq3|q3/i.test(repoId);
+  const estBytes = params * (isQ3 ? 0.52 : 0.68) * 1024 * 1024 * 1024;
+  return estimateFitForBytes(estBytes);
+}
+
+function renderWikiDecoder() {
+  const inp = $('#wiki-input');
+  if (!inp) return;
+  const chips = decodeModelName(inp.value);
+  $('#wiki-chips').innerHTML = chips.map(c => `
+    <div class="name-chip">
+      <div class="tok">${esc(c.tok)}</div>
+      <div class="kind">${esc(c.kind)}</div>
+      <div class="desc">${esc(c.desc)}</div>
+    </div>
+  `).join('');
+}
+
+if ($('#wiki-input')) {
+  $('#wiki-input').addEventListener('input', renderWikiDecoder);
+  $$('[data-ex]').forEach(b => b.addEventListener('click', () => {
+    $('#wiki-input').value = b.dataset.ex;
+    renderWikiDecoder();
+  }));
+}
+
+function extractRepoFromInput(raw) {
+  const s = String(raw || '').trim();
+  const m = s.match(/huggingface\.co\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
+  if (m) return m[1];
+  const m2 = s.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/);
+  return m2 ? m2[1] : '';
+}
+
+async function runCompatibilityCheck(rawInput) {
+  const repo = extractRepoFromInput(rawInput);
+  const out = $('#check-result');
+  if (!repo) {
+    out.innerHTML = `<div class="card"><div class="card-title">Please paste a Hugging Face link</div><div class="card-meta">Example: <code>https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF</code> or <code>owner/repo</code></div></div>`;
+    return;
+  }
+  $('#check-url').value = `https://huggingface.co/${repo}`;
+  out.innerHTML = `<div class="card"><div class="card-title">Checking ${esc(repo)}...</div><div class="card-meta">Reading file sizes from Hugging Face and comparing with your hardware...</div></div>`;
+  setDaphne('thinking', 'Checking if this fits your PC...');
+  try {
+    const res = await fetch(`/api/hf/info?repo=${encodeURIComponent(repo)}`);
+    const info = await res.json();
+    if (!res.ok) {
+      out.innerHTML = `<div class="card"><div class="card-title">Couldn't inspect ${esc(repo)}</div><div class="card-meta">${esc(info.message || 'Check that the link is public and spelled correctly.')}</div></div>`;
+      return;
+    }
+    const ggufs = (info.siblings || [])
+      .filter(f => f.rfilename && f.rfilename.toLowerCase().endsWith('.gguf') && (f.size || 0) > 100000000)
+      .sort((a, b) => (a.size || 0) - (b.size || 0));
+    const preferred = ggufs.find(f => /q4_k_m|iq4_xs|q4_k_s/i.test(f.rfilename)) || ggufs[0];
+    const bestFit = preferred ? estimateFitForBytes(preferred.size) : estimateFitFromName(repo);
+    const chips = decodeModelName(repo);
+    const verdictLabel = bestFit
+      ? (bestFit.fit === 'GREAT FIT' ? 'YES — GREAT FIT' : bestFit.fit === 'GOOD FIT' ? 'YES — GOOD FIT' : bestFit.fit === 'TIGHT FIT' ? 'MAYBE — TIGHT FIT' : 'NO — TOO LARGE')
+      : 'CHECK FILE SIZE';
+
+    out.innerHTML = `
+      <div class="verdict-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="badge ${esc(bestFit ? bestFit.fit : 'TIGHT FIT')}" style="font-size:12.5px;padding:5px 12px;">${esc(verdictLabel)}</span>
+          <a href="https://huggingface.co/${esc(repo)}" target="_blank" rel="noreferrer">Open on Hugging Face →</a>
+        </div>
+        <h2 style="margin:0;font-family:var(--serif);">${esc(repo)}</h2>
+        <p class="sec-text">${esc(bestFit ? bestFit.reason : 'Could not automatically determine file size for this repo — check the GGUF list on Hugging Face.')}</p>
+        <div>
+          <div class="sec-label">In plain English</div>
+          <p class="sec-text">${esc(summarizeFromName(repo))}</p>
+        </div>
+        <div>
+          <div class="sec-label">Name Breakdown</div>
+          <div class="chip-row">${chips.map(c => `<div class="name-chip"><div class="tok">${esc(c.tok)}</div><div class="kind">${esc(c.kind)}</div><div class="desc">${esc(c.desc)}</div></div>`).join('')}</div>
+        </div>
+        ${ggufs.length ? `
+        <div>
+          <div class="sec-label">GGUF Files Found (${ggufs.length})</div>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+            ${ggufs.slice(0, 12).map(f => {
+              const ff = estimateFitForBytes(f.size);
+              return `<div class="file-row"><span class="fname">${esc(f.rfilename)}</span><span style="display:flex;align-items:center;gap:8px;white-space:nowrap;"><span style="color:var(--muted)">${ff.gb.toFixed(1)} GB</span><span class="badge ${esc(ff.fit)}">${esc(ff.fit)}</span></span></div>`;
+            }).join('')}
+          </div>
+        </div>` : ''}
+        <div>
+          <div class="sec-label">Install Commands</div>
+          <div class="code-box" style="margin-bottom:6px;">ollama run hf.co/${esc(repo)}</div>
+          <div class="code-box">lms get ${esc(repo)}</div>
+        </div>
+      </div>
+    `;
+  } catch (e) {
+    out.innerHTML = `<div class="card"><div class="card-title">Error checking link</div><div class="card-meta">Could not reach the Dhampir server.</div></div>`;
+  } finally {
+    setDaphne('idle', '');
+  }
+}
+
+$('#btn-check-run').addEventListener('click', () => runCompatibilityCheck($('#check-url').value));
+$('#check-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') runCompatibilityCheck($('#check-url').value); });
+
 async function searchHF() {
   const q = $('#hf-search').value.trim();
   $('#hf-status').textContent = 'Searching Hugging Face Hub...';
@@ -715,17 +961,28 @@ async function searchHF() {
     const res = await fetch(`/api/hf/search?q=${encodeURIComponent(q)}`);
     const out = await res.json();
     const items = Array.isArray(out) ? out : [];
-    $('#hf-status').textContent = items.length ? `Showing ${items.length} popular GGUF models from Hugging Face Hub.` : 'No models found. Try another search.';
-    $('#hf-results').innerHTML = items.map(m => `
-      <div class="card">
-        <div class="card-top">
-          <a href="https://huggingface.co/${esc(m.id)}" target="_blank" rel="noreferrer" class="card-title" style="font-size:14px;">${esc(m.id)}</a>
+    $('#hf-status').textContent = items.length ? `Showing ${items.length} popular GGUF models from Hugging Face Hub with plain-English breakdowns.` : 'No models found. Try another search.';
+    $('#hf-results').innerHTML = items.map(m => {
+      const est = estimateFitFromName(m.id);
+      const badge = est ? `<span class="badge ${esc(est.fit)}">${esc(est.fit)}</span>` : '';
+      return `
+      <div class="card" style="display:flex;flex-direction:column;gap:6px;">
+        <div class="card-top" style="align-items:flex-start;">
+          <a href="https://huggingface.co/${esc(m.id)}" target="_blank" rel="noreferrer" class="card-title" style="font-size:14px;word-break:break-word;">${esc(m.id)}</a>
+          ${badge}
         </div>
-        <div class="card-meta">Downloads: ${(m.downloads||0).toLocaleString()} · Likes: ${(m.likes||0).toLocaleString()}</div>
-        <div class="code-box" style="margin-top:6px;">ollama run hf.co/${esc(m.id)}</div>
-        <div class="code-box" style="margin-top:4px;">lms get ${esc(m.id)}</div>
-      </div>
-    `).join('');
+        <div class="card-meta" style="margin:0;">Downloads: ${(m.downloads||0).toLocaleString()} · Likes: ${(m.likes||0).toLocaleString()}</div>
+        <div class="card-sum" style="font-size:12.5px;">${esc(summarizeFromName(m.id))}</div>
+        ${est ? `<div style="font-size:11.5px;color:var(--muted);">Est. ${est.mode} (~${est.gb.toFixed(1)} GB)</div>` : ''}
+        <div class="code-box" style="margin-top:2px;">ollama run hf.co/${esc(m.id)}</div>
+        <div class="code-box">lms get ${esc(m.id)}</div>
+        <button class="btn primary" style="margin-top:4px;font-size:12px;" data-inspect="${esc(m.id)}">Check Exact File Sizes &amp; Breakdown</button>
+      </div>`;
+    }).join('');
+    $$('[data-inspect]').forEach(b => b.addEventListener('click', () => {
+      switchTab('check');
+      runCompatibilityCheck(b.dataset.inspect);
+    }));
   } catch (e) {
     $('#hf-status').textContent = 'Could not reach Hugging Face Hub.';
   } finally {

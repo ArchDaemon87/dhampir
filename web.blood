@@ -229,6 +229,71 @@ fn handle_hf_search(raw_query: str) -> http.Response needs { std.sys.Process } {
     }
 }
 
+fn sanitize_hf_repo(raw: str) -> str {
+    let s = raw.trim()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = s.len()
+    let slashes: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8 || b == 47u8
+        if ok {
+            if b == 47u8 {
+                slashes = slashes + 1u64
+                if slashes > 1u64 {
+                    break
+                }
+            }
+            out.push_byte(b)
+        }
+        i = i + 1u64
+    }
+    let clean = try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    if clean.contains("..") || !clean.contains("/") || clean.starts_with("/") || clean.ends_with("/") {
+        ""
+    } else {
+        clean
+    }
+}
+
+fn handle_hf_info(raw_query: str) -> http.Response needs { std.sys.Process } {
+    let raw_repo = query_param_value(raw_query, "repo")
+    let repo = sanitize_hf_repo(raw_repo)
+    if repo.is_empty() {
+        return http.Response.error_json(400u16, "bad_repo", "Expected owner/repo.")
+    }
+    let url = "https://huggingface.co/api/models/$repo?blobs=true"
+    let args = std.Vec.new<str>()
+    args.push("-fsSL")
+    args.push("--max-time")
+    args.push("10")
+    args.push(url)
+    let cmd = std.sys.Command {
+        program: "curl",
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 12000000000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return http.Response.error_json(502u16, "fetch_failed", "Could not reach Hugging Face."),
+    }
+    if out.timed_out || !(out.status is std.sys.Exit.Code { code: 0u8 }) {
+        return http.Response.error_json(404u16, "not_found", "Could not find that repo on Hugging Face.")
+    }
+    let trimmed = out.stdout.trim()
+    if trimmed.starts_with("{") {
+        http.Response.text(200u16, trimmed).with_content_type("application/json")
+    } else {
+        http.Response.error_json(502u16, "bad_response", "Unexpected response from Hugging Face.")
+    }
+}
+
 pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(http.Method.Get, "/", 1u32)?
@@ -238,6 +303,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
         b.add(http.Method.Post, "/api/install", 5u32)?
         b.add(http.Method.Post, "/api/sessions/delete", 6u32)?
         b.add(http.Method.Get, "/api/hf/search", 7u32)?
+        b.add(http.Method.Get, "/api/hf/info", 8u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -322,6 +388,12 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 std.Malformed { .. } => "",
             }
             return handle_hf_search(q)
+        }
+        if rid == 8u32 {
+            let q = try { std.text.from_utf8_slice(req.query())? } catch {
+                std.Malformed { .. } => "",
+            }
+            return handle_hf_info(q)
         }
         http.Response.status_json(404u16)
     }
