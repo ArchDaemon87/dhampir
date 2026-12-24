@@ -221,6 +221,7 @@ test "chat session persistence and path traversal safety" {
             title,
             updated_at: 1700000000u64,
             messages: msgs,
+            persona: "tsundere",
         }
         assert save_session(dir, s)
         assert !delete_session(dir, "../escape")
@@ -228,6 +229,7 @@ test "chat session persistence and path traversal safety" {
         assert loaded.len() == 1u64
         assert loaded[0].title == "Plan a calm weekend hiking trip in Oregon"
         assert loaded[0].messages.len() == 2u64
+        assert loaded[0].persona == "tsundere"
         assert delete_session(dir, sid)
         assert load_sessions(dir).is_empty()
     }

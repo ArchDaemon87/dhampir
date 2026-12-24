@@ -253,6 +253,13 @@ pub fn web_index_html() -> str {
     font-size: 13px; line-height: 1.55; outline: none;
   }
   .soul-editor:focus { border-color: var(--accent); box-shadow: 0 0 12px rgba(219,84,114,.22); }
+  .persona-select {
+    background: rgba(24, 19, 34, 0.92); color: var(--text);
+    border: 1px solid rgba(219,84,114,.45); border-radius: 999px;
+    padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer; outline: none;
+  }
+  .persona-select:focus { border-color: var(--accent); box-shadow: 0 0 10px rgba(219,84,114,.3); }
+  .persona-select option { background: #181422; color: #f0eff6; }
   @media (max-width: 900px) { .persona-layout { grid-template-columns: 1fr; } }
 
   /* Desktop-Pet Daphne (real transparent chibi sprites!) */
@@ -350,8 +357,9 @@ pub fn web_index_html() -> str {
           <strong id="chat-model-name" style="color:var(--accent)">Pick a model</strong>
           <span id="chat-model-origin" style="color:var(--muted);font-size:13px;margin-left:8px;"></span>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;">
-          <button class="pill" id="chat-style-pill" style="cursor:pointer;" title="Click to change personality">Style: Default</button>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <label for="chat-persona-select" style="font-size:12px;color:var(--muted);">Style:</label>
+          <select id="chat-persona-select" class="persona-select" title="Choose personality for this chat"></select>
           <span id="chat-status" style="font-size:12px;color:var(--muted);"></span>
           <button class="btn" id="btn-new-chat">New Chat</button>
           <button class="btn" id="btn-chat-history">Saved Chats</button>
@@ -486,6 +494,7 @@ const state = {
   selectedId: null,
   chatModelId: null,
   chatSessionId: '',
+  chatPersona: 'default',
   chatMessages: [],
   busyChat: false,
   busyInstall: false,
@@ -691,7 +700,9 @@ function renderDetail() {
   if (openBtn) openBtn.addEventListener('click', () => {
     state.chatModelId = m.id;
     state.chatSessionId = '';
+    state.chatPersona = personaState.active_preset || 'default';
     state.chatMessages = [];
+    syncChatPersonaSelect();
     switchTab('chat');
   });
   const instBtn = $('#btn-install');
@@ -733,7 +744,9 @@ async function installModel(m) {
       await loadState();
       state.chatModelId = m.id;
       state.chatSessionId = '';
+      state.chatPersona = personaState.active_preset || 'default';
       state.chatMessages = [{ role: 'assistant', content: `${m.name} is installed and ready! Ask me anything below.` }];
+      syncChatPersonaSelect();
       switchTab('chat');
     } else {
       $('#prog-status').textContent = out.error || 'Install failed.';
@@ -783,7 +796,8 @@ async function sendChat() {
       body: JSON.stringify({
         session_id: state.chatSessionId,
         model_id: state.chatModelId,
-        messages: state.chatMessages
+        messages: state.chatMessages,
+        persona: state.chatPersona || personaState.active_preset || 'default'
       })
     });
     const out = await res.json();
@@ -807,8 +821,10 @@ $('#chat-input').addEventListener('keydown', (e) => {
 });
 $('#btn-new-chat').addEventListener('click', () => {
   state.chatSessionId = '';
+  state.chatPersona = personaState.active_preset || 'default';
   state.chatMessages = [];
-  $('#chat-status').textContent = 'New chat started.';
+  syncChatPersonaSelect();
+  $('#chat-status').textContent = 'New chat started — pick a style anytime!';
   renderChat();
 });
 $('#btn-chat-history').addEventListener('click', () => switchTab('history'));
@@ -820,24 +836,29 @@ function renderHistory() {
     el.innerHTML = `<div class="card"><div class="card-title">No saved chats yet</div><div class="card-meta">Start chatting with any model and Dhampir saves it here automatically — shared with the TUI!</div></div>`;
     return;
   }
-  el.innerHTML = sessions.map(s => `
+  el.innerHTML = sessions.map(s => {
+    const pName = (personaState.presets || []).find(p => p.id === (s.persona || 'default'))?.name || 'Default';
+    return `
     <div class="hist-card">
       <div>
         <div class="card-title">${esc(s.title)}</div>
-        <div class="card-meta">Model: ${esc(s.model_id)} · ${s.messages.length} messages</div>
+        <div class="card-meta">Model: ${esc(s.model_id)} · Style: ${esc(pName)} · ${s.messages.length} messages</div>
       </div>
       <div style="display:flex;gap:8px;">
         <button class="btn primary" data-resume="${esc(s.id)}">Resume</button>
         <button class="btn danger" data-del="${esc(s.id)}">Delete</button>
       </div>
     </div>
-  `).join('');
+  `;
+  }).join('');
   $$('[data-resume]').forEach(b => b.addEventListener('click', () => {
     const s = sessions.find(x => x.id === b.dataset.resume);
     if (!s) return;
     state.chatSessionId = s.id;
     state.chatModelId = s.model_id;
+    state.chatPersona = s.persona || personaState.active_preset || 'default';
     state.chatMessages = s.messages.map(m => ({ role: m.role, content: m.content }));
+    syncChatPersonaSelect();
     switchTab('chat');
   }));
   $$('[data-del]').forEach(b => b.addEventListener('click', async () => {
@@ -1185,13 +1206,19 @@ const SOUL_TEMPLATE = `# Companion Chat
 **Mission:** A cozy, private space for everyday chatting, roleplay, brainstorming, and help.
 **Tone:** Stay true to the selected conversation style, keep things natural, and remember everything stays locally on this computer.`;
 
+function syncChatPersonaSelect() {
+  const sel = $('#chat-persona-select');
+  if (!sel) return;
+  const presets = personaState.presets || [];
+  if (presets.length && sel.options.length !== presets.length) {
+    sel.innerHTML = presets.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  }
+  const target = state.chatPersona || personaState.active_preset || 'default';
+  sel.value = target;
+}
+
 function updateChatStylePill() {
-  const pill = $('#chat-style-pill');
-  if (!pill) return;
-  const p = (personaState.presets || []).find(x => x.id === personaState.active_preset);
-  const name = p ? p.name : 'Default';
-  const hasSoul = (personaState.soul_md || '').trim().length > 0;
-  pill.textContent = `Style: ${name}${hasSoul ? ' + SOUL.md' : ''}`;
+  syncChatPersonaSelect();
 }
 
 function renderPersonaList() {
@@ -1257,7 +1284,15 @@ if ($('#btn-soul-template')) $('#btn-soul-template').addEventListener('click', (
   const ed = $('#soul-editor');
   if (ed) ed.value = SOUL_TEMPLATE;
 });
-if ($('#chat-style-pill')) $('#chat-style-pill').addEventListener('click', () => switchTab('personality'));
+if ($('#chat-persona-select')) {
+  $('#chat-persona-select').addEventListener('change', (e) => {
+    state.chatPersona = e.target.value;
+    const pName = (personaState.presets || []).find(p => p.id === state.chatPersona)?.name || 'Default';
+    const st = $('#chat-status');
+    if (st) st.textContent = `This chat: ${pName}`;
+    setDaphne('idle', `Switched this chat to ${pName}!`);
+  });
+}
 
 loadState();
 loadPersona();

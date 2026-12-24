@@ -1381,6 +1381,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                         title: make_session_title(full, req.model_id),
                         updated_at: ts,
                         messages: full,
+                        persona: load_active_persona(pdir),
                     }
                     let saved_ok = save_session(dir, sess)
                     let saved_opt: std.Option<ChatSession> = if saved_ok { .Some(clone_session(sess)) } else { .None }

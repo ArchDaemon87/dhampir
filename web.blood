@@ -51,6 +51,7 @@ pub struct WebChatReq {
     session_id: str,
     model_id: str,
     messages: std.Vec<ChatMessage>,
+    persona: str = "",
 }
 
 @derive(std.Json)
@@ -380,9 +381,13 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 .None => return http.Response.error_json(404u16, "not_found", "Model not found."),
             }
             let data_dir = dhampir_data_dir()
-            let active_preset = load_active_persona(data_dir)
+            let chosen_persona = if !body.persona.trim().is_empty() && find_persona_preset(body.persona).is_some() {
+                body.persona.trim()
+            } else {
+                load_active_persona(data_dir)
+            }
             let soul = load_soul_md(data_dir)
-            let sys_prompt = build_system_prompt(active_preset, soul)
+            let sys_prompt = build_system_prompt(chosen_persona, soul)
             let messages_with_sys = apply_system_prompt(body.messages, sys_prompt)
             let reply = ollama_chat_reply(m.ollama_tag, messages_with_sys)
             let ts = std.sys.Clock.now()
@@ -399,6 +404,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 title: make_session_title(full, m.id),
                 updated_at: ts,
                 messages: full,
+                persona: chosen_persona,
             }
             let dir = chats_dir()
             let saved_ok = save_session(dir, sess)

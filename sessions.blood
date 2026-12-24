@@ -7,6 +7,7 @@ pub struct ChatSession {
     title: str,
     updated_at: u64,
     messages: std.Vec<ChatMessage>,
+    persona: str = "",
 }
 
 pub fn clone_session(s: ChatSession) -> ChatSession {
@@ -16,6 +17,7 @@ pub fn clone_session(s: ChatSession) -> ChatSession {
         title: s.title.clone(),
         updated_at: s.updated_at,
         messages: clone_chat_history(s.messages),
+        persona: s.persona.clone(),
     }
 }
 
