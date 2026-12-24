@@ -117,7 +117,10 @@ pub fn web_index_html() -> str {
   .daphne-bubble { background: var(--surface-hi); border: 1px solid var(--accent); color: var(--text); font-size: 12px; padding: 7px 11px; border-radius: 12px; margin-bottom: 4px; max-width: 230px; box-shadow: 0 8px 24px rgba(0,0,0,.45); opacity: 0; transform: translateY(6px); transition: .25s ease; }
   .daphne-bubble.show { opacity: 1; transform: translateY(0); }
   .daphne-avatar { pointer-events: auto; cursor: pointer; height: 138px; display: flex; align-items: flex-end; justify-content: center; transform-origin: bottom center; animation: daphne-float 3.4s ease-in-out infinite; filter: drop-shadow(0 8px 14px rgba(0,0,0,.55)); transition: filter .25s ease; }
-  .daphne-avatar img { height: 100%; width: auto; display: block; user-select: none; -webkit-user-drag: none; }
+  .daphne-avatar img { height: 100%; width: auto; display: none; user-select: none; -webkit-user-drag: none; }
+  .daphne-avatar.mode-idle img.spr-idle { display: block; }
+  .daphne-avatar.mode-thinking img.spr-thinking { display: block; }
+  .daphne-avatar.mode-sipping img.spr-sipping { display: block; }
   .daphne-avatar.thinking { animation: daphne-bob 1.2s ease-in-out infinite; filter: drop-shadow(0 0 14px rgba(219,84,114,.55)); }
   .daphne-avatar.sipping { animation: daphne-sip 0.8s ease-in-out infinite; filter: drop-shadow(0 0 16px rgba(209,45,82,.7)); }
   .daphne-avatar.act-hop { animation: daphne-hop 0.65s ease-in-out; }
@@ -222,8 +225,10 @@ pub fn web_index_html() -> str {
 <!-- Desktop-Pet Daphne -->
 <div class="daphne-pet">
   <div class="daphne-bubble" id="daphne-bubble">Hi! Pick a model and I'll help you install and chat with it.</div>
-  <div class="daphne-avatar" id="daphne-avatar" title="Click Daphne!">
-    <img id="daphne-img" src="/assets/daphne-chibi-idle.png" alt="Daphne desktop pet" />
+  <div class="daphne-avatar mode-idle" id="daphne-avatar" title="Click Daphne!">
+    <img class="spr-idle" src="/assets/daphne-chibi-idle.png" alt="Daphne idle" />
+    <img class="spr-thinking" src="/assets/daphne-chibi-thinking.png" alt="Daphne thinking" />
+    <img class="spr-sipping" src="/assets/daphne-chibi-bloodbag.png" alt="Daphne sipping blood bag" />
   </div>
 </div>
 
@@ -264,19 +269,12 @@ function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-const DAPHNE_SPRITES = {
-  idle: '/assets/daphne-chibi-idle.png',
-  thinking: '/assets/daphne-chibi-thinking.png',
-  sipping: '/assets/daphne-chibi-bloodbag.png'
-};
-
 function setDaphne(mode, text) {
   state.daphneMode = mode;
   const av = $('#daphne-avatar');
-  const img = $('#daphne-img');
   const bub = $('#daphne-bubble');
-  av.classList.remove('thinking', 'sipping', 'act-hop', 'act-wiggle', 'act-tilt', 'act-bounce');
-  img.src = DAPHNE_SPRITES[mode] || DAPHNE_SPRITES.idle;
+  av.classList.remove('mode-idle', 'mode-thinking', 'mode-sipping', 'thinking', 'sipping', 'act-hop', 'act-wiggle', 'act-tilt', 'act-bounce');
+  av.classList.add('mode-' + (mode === 'thinking' || mode === 'sipping' ? mode : 'idle'));
   if (mode === 'thinking') av.classList.add('thinking');
   if (mode === 'sipping') av.classList.add('sipping');
   if (text) {
