@@ -1,5 +1,9 @@
 # Dhampir
 
+<p align="center">
+  <img src="assets/daphne-promo.jpg" alt="Daphne — the Dhampir mascot" width="520" />
+</p>
+
 A friendly, plain-English local AI model finder, installer, and chat app for **Omarchy**, written in **[Blood](https://github.com/anomalyco/blood)**.
 
 *Half-vampire (written in Blood), half-human (built for everyday people to understand and use).*
@@ -47,3 +51,10 @@ blood build dhampir.main -o ./dhampir
 ## Built with Blood
 
 Dhampir exercises Blood's typed effects (`service`/`layer`/`provide`), `std.sys.MemFs` effect-based testing, structured concurrency (`PoolTasks`, `scope`, `fork`, `Channel`), `@derive(std.Json)`, pure-Blood `std.sys.Net` sockets, and `pkg/tui`.
+
+## Mascot: Daphne
+
+Meet **Daphne**, Dhampir's friendly half-vampire mascot:
+- Promotional illustration: [`assets/daphne-promo.jpg`](assets/daphne-promo.jpg)
+- Chibi illustration (ASCII-friendly): [`assets/daphne-chibi.jpg`](assets/daphne-chibi.jpg)
+- Terminal ASCII art: [`assets/daphne-ascii.txt`](assets/daphne-ascii.txt)
