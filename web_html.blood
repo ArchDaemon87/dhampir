@@ -117,7 +117,8 @@ pub fn web_index_html() -> str {
   .daphne-bubble { background: var(--surface-hi); border: 1px solid var(--accent); color: var(--text); font-size: 12px; padding: 7px 11px; border-radius: 12px; margin-bottom: 4px; max-width: 230px; box-shadow: 0 8px 24px rgba(0,0,0,.45); opacity: 0; transform: translateY(6px); transition: .25s ease; }
   .daphne-bubble.show { opacity: 1; transform: translateY(0); }
   .daphne-avatar { pointer-events: auto; cursor: pointer; height: 138px; display: flex; align-items: flex-end; justify-content: center; transform-origin: bottom center; animation: daphne-float 3.4s ease-in-out infinite; filter: drop-shadow(0 8px 14px rgba(0,0,0,.55)); transition: filter .25s ease; }
-  .daphne-avatar img { height: 100%; width: auto; display: none; user-select: none; -webkit-user-drag: none; transform: scaleX(-1); }
+  .daphne-avatar img { height: 100%; width: auto; display: none; user-select: none; -webkit-user-drag: none; }
+  .daphne-avatar img.spr-thinking { transform: scaleX(-1); }
   .daphne-avatar.mode-idle img.spr-idle { display: block; }
   .daphne-avatar.mode-thinking img.spr-thinking { display: block; }
   .daphne-avatar.mode-sipping img.spr-sipping { display: block; }
