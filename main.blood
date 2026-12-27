@@ -358,7 +358,7 @@ fn cmd_help() needs { std.sys.Stdio } {
     say("Commands:")
     say("  dhampir                              Launch the interactive Dhampir TUI")
     say("  dhampir tui                          Launch the interactive Dhampir TUI")
-    say("  dhampir web [--port PORT]            Launch the Dhampir local web UI")
+    say("  dhampir web [--port PORT] [--no-open] Launch the Dhampir local web app")
     say("  dhampir scan                         Scan your hardware & show top picks")
     say("  dhampir browse [category]            Browse all models or one category (alias: list)")
     say("  dhampir search <query>               Search by name, goal, or keyword")
@@ -372,14 +372,15 @@ fn cmd_help() needs { std.sys.Stdio } {
     say("Run flags    : --ollama, --lmstudio")
 }
 
-fn parse_web_port_args(args: std.Vec<str>) -> std.Option<u16> needs { std.sys.Stdio } {
+fn parse_web_args(args: std.Vec<str>) -> std.Option<(u16, bool)> needs { std.sys.Stdio } {
     let port: u16 = 7865u16
+    let open_browser = true
     let i: u64 = 1u64
     while i < args.len() {
         let a = args[i]
         if a == "--port" || a == "-p" {
             if i + 1u64 >= args.len() {
-                say_err("Missing port number after '$a'. Usage: dhampir web [--port 1..65535]")
+                say_err("Missing port number after '$a'. Usage: dhampir web [--port 1..65535] [--no-open]")
                 return .None
             }
             let raw = args[i + 1u64]
@@ -393,12 +394,15 @@ fn parse_web_port_args(args: std.Vec<str>) -> std.Option<u16> needs { std.sys.St
             }
             port = parsed.to_u16()
             i = i + 2u64
+        } else if a == "--no-open" {
+            open_browser = false
+            i = i + 1u64
         } else {
-            say_err("Unknown flag '$a'. Usage: dhampir web [--port PORT]")
+            say_err("Unknown flag '$a'. Usage: dhampir web [--port PORT] [--no-open]")
             return .None
         }
     }
-    .Some(port)
+    .Some((port, open_browser))
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, std.os.ExitCleanup } {
@@ -411,8 +415,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         if verb == "tui" {
             run_tui()
         } else if verb == "web" {
-            match parse_web_port_args(args) {
-                .Some(port) => run_web(port),
+            match parse_web_args(args) {
+                .Some((port, open_browser)) => run_web(port, open_browser),
                 .None => 1u8,
             }
         } else if verb == "scan" {

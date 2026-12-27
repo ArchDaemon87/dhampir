@@ -84,6 +84,12 @@ pub struct WebDeleteResp {
     sessions: std.Vec<ChatSession>,
 }
 
+@derive(std.Json)
+pub struct WebHealthResp {
+    ok: bool,
+    app: str,
+}
+
 fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Fs } {
     let hw = HardwareProbe.probe()
     let bs = detect_backends()
@@ -366,11 +372,13 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
         b.add(http.Method.Post, "/api/install/hf", 9u32)?
         b.add(http.Method.Get, "/api/persona", 10u32)?
         b.add(http.Method.Post, "/api/persona", 11u32)?
+        b.add(http.Method.Get, "/api/health", 12u32)?
+        b.add(http.Method.Get, "/dhampir", 13u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         let rid = req.route_id()
-        if rid == 1u32 {
+        if rid == 1u32 || rid == 13u32 {
             return http.Response.html(200u16, http.SafeHtml.raw_trusted(web_index_html()))
         }
         if rid == 2u32 {
@@ -585,21 +593,65 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 soul_md: load_soul_md(data_dir),
             })
         }
+        if rid == 12u32 {
+            return http.Response.json(200u16, WebHealthResp { ok: true, app: "dhampir" })
+        }
         http.Response.status_json(404u16)
     }
 }
 
-fn try_open_browser(url: str) -> bool needs { std.sys.Process } {
-    if !command_exists("xdg-open") {
+fn is_dhampir_web_running(port: u16) -> bool needs { std.sys.Net } {
+    let addr = std.sys.SocketAddr.V4 {
+        ip: std.sys.Ipv4Addr { addr: 0x7f000001u32 },
+        port: port,
+    }
+    let timeout = std.os.Timespec { sec: 1i64, nsec: 0i64 }
+    let fd = try { std.sys.Net.connect(addr, .Some(timeout))? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    defer std.sys.Net.close_quiet(move fd)
+
+    let req = "GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n"
+    let sent = try {
+        std.sys.Net.send(fd, req)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !sent {
         return false
     }
+    let chunk = std.bytes.Bytes.with_capacity(512u64)
+    let n = try {
+        std.sys.Net.recv_upto(fd, mut chunk, 512u64)?
+    } catch {
+        std.sys.IoError { .. } => 0u64,
+    }
+    if n == 0u64 {
+        return false
+    }
+    let text = std.text.from_utf8_lossy(chunk.view_of())
+    http_status_is_ok(text) && text.contains("\"app\":\"dhampir\"")
+}
+
+fn try_open_browser(url: str, port: u16, wait_for_server: bool) -> bool needs { std.sys.Process } {
+    let has_omarchy = command_exists("omarchy-launch-webapp")
+    let has_xdg = command_exists("xdg-open")
+    if !has_omarchy && !has_xdg {
+        return false
+    }
+    let wait_flag = if wait_for_server { "1" } else { "0" }
+    let script = "( trap '' HUP; if [ \"$$3\" = \"1\" ]; then i=0; while [ $$i -lt 30 ]; do (exec 3<>/dev/tcp/127.0.0.1/\"$$2\") 2>/dev/null && break; sleep 0.1; i=$$((i+1)); done; fi; if command -v omarchy-launch-webapp >/dev/null 2>&1; then omarchy-launch-webapp \"$$1\" >/dev/null 2>&1 || xdg-open \"$$1\" >/dev/null 2>&1; else xdg-open \"$$1\" >/dev/null 2>&1; fi ) </dev/null >/dev/null 2>&1 &"
     let args = std.Vec.new<str>()
     args.push("-c")
-    args.push("sleep 0.4 && xdg-open \"$1\" >/dev/null 2>&1 &")
+    args.push(script)
     args.push("_")
     args.push(url.clone())
+    args.push("$port")
+    args.push(wait_flag)
+    let prog = if command_exists("bash") { "bash" } else { "sh" }
     let cmd = std.sys.Command {
-        program: "sh",
+        program: prog,
         args: move args,
         cwd: "",
         stdout: std.sys.Stream.Null,
@@ -610,12 +662,28 @@ fn try_open_browser(url: str) -> bool needs { std.sys.Process } {
     out.status is std.sys.Exit.Code { code: 0u8 }
 }
 
-pub fn run_web(port: u16) -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
-    let url = "http://127.0.0.1:$port"
-    let launched = try_open_browser(url)
+pub fn run_web(port: u16, open_browser: bool) -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let url = "http://127.0.0.1:$port/dhampir"
+    if is_dhampir_web_running(port) {
+        if open_browser {
+            let launched = try_open_browser(url, port, false)
+            if launched {
+                say("Dhampir Web UI is already running! Opening $url")
+            } else {
+                say("Dhampir Web UI is already running! Open this link in your browser:")
+                say("  $url")
+            }
+        } else {
+            say("Dhampir Web UI is already running at $url")
+        }
+        return 0u8
+    }
+    let launched = if open_browser { try_open_browser(url, port, true) } else { false }
     say("Dhampir Web UI is ready!")
-    if launched {
-        say("Opening your browser automatically. If it doesn't appear, copy and paste this link:")
+    if !open_browser {
+        say("Open this link in your browser:")
+    } else if launched {
+        say("Opening Dhampir Web App automatically. If it doesn't appear, copy and paste this link:")
     } else {
         say("Could not open a browser automatically. Copy and paste this link into your browser:")
     }

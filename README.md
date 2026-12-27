@@ -55,7 +55,7 @@ Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) sh
 
 ```sh
 dhampir                           # Interactive 7-screen TUI
-dhampir web [--port 7865]         # Local Gothic Castle Web UI
+dhampir web [--port 7865] [--no-open]  # Local Gothic Castle Web App (opens standalone window on Omarchy)
 dhampir scan                      # Scan hardware and show top picks
 dhampir browse [category]         # Browse all models or a category
 dhampir search <query>            # Multi-keyword catalog search
@@ -81,6 +81,23 @@ Desktop launcher entries and icons for Omarchy live in [`share/`](share/).
 bin/build      # build/dhampir
 bin/test       # blood check, blood test, and build verification
 ```
+
+## Desktop Launcher (One-Click Web App Icon)
+
+To launch the Gothic Castle Web App by clicking its icon in the Omarchy app launcher (`Super + Space`) with no terminal window:
+
+```sh
+install -Dm755 build/dhampir ~/.local/bin/dhampir
+mkdir -p ~/.local/share/dhampir/assets
+cp assets/* ~/.local/share/dhampir/assets/
+install -Dm644 share/dhampir.png ~/.local/share/icons/hicolor/512x512/apps/dhampir.png
+install -Dm644 share/dhampir-web.png ~/.local/share/icons/hicolor/512x512/apps/dhampir-web.png
+install -Dm644 share/dhampir.desktop ~/.local/share/applications/dhampir.desktop
+install -Dm644 share/dhampir-web.desktop ~/.local/share/applications/dhampir-web.desktop
+update-desktop-database ~/.local/share/applications
+```
+
+Clicking **Dhampir Web** starts the local server silently in the background and opens Dhampir in a standalone Omarchy web app window (and clicking it again while already running simply reopens/focuses the window).
 
 ## Built with Blood
 
