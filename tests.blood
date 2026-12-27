@@ -11,6 +11,8 @@ layer FakeLaptop8GB: HardwareProbe {
             gpu_vendor: GpuVendor.None,
             cpu_cores: 8u64,
             unified_memory: false,
+            disk_free_mb: 120000u64,
+            disk_total_mb: 512000u64,
         }
     }
 }
@@ -24,6 +26,8 @@ layer FakeDesktop12GB: HardwareProbe {
             gpu_vendor: GpuVendor.Amd,
             cpu_cores: 24u64,
             unified_memory: false,
+            disk_free_mb: 420000u64,
+            disk_total_mb: 1000000u64,
         }
     }
 }
@@ -107,6 +111,8 @@ test "unified memory reserves OS headroom" {
         gpu_vendor: GpuVendor.Apple,
         cpu_cores: 8u64,
         unified_memory: true,
+        disk_free_mb: 80000u64,
+        disk_total_mb: 256000u64,
     }
     if find_model("qwen2.5-coder-7b") is .Some(m) {
         let rec = evaluate_fit(mac8, m)
@@ -378,6 +384,8 @@ test "loop 1 regressions: hardware rocm, nvidia commas, real 12GB tolerance and 
         gpu_vendor: GpuVendor.Amd,
         cpu_cores: 24u64,
         unified_memory: false,
+        disk_free_mb: 400000u64,
+        disk_total_mb: 950000u64,
     }
     if find_model("qwen2.5-coder-14b") is .Some(m14) {
         assert evaluate_fit(real12, m14).fit == FitTier.GoodFit
@@ -393,6 +401,8 @@ test "loop 1 regressions: hardware rocm, nvidia commas, real 12GB tolerance and 
         gpu_vendor: GpuVendor.Nvidia,
         cpu_cores: 16u64,
         unified_memory: false,
+        disk_free_mb: 500000u64,
+        disk_total_mb: 1000000u64,
     }
     if find_model("qwen2.5-coder-14b") is .Some(m14b) {
         assert evaluate_fit(big_ram, m14b).fit == FitTier.GoodFit
@@ -634,5 +644,33 @@ test "desktop notification preview and preference toggle" {
             std.sys.IoError { .. } => assert false,
         }
         assert notifications_enabled(dir)
+    }
+}
+
+test "drive space parsing and safe lmstudio model deletion" {
+    let df_out = "Filesystem       1024-blocks      Used Available Capacity Mounted on\n/dev/mapper/root   998088704 579444952 415976072      59% /home/vince\n"
+    let (free_mb, total_mb) = parse_df_pk_mb(df_out)
+    assert free_mb == 406226u64
+    assert total_mb == 974696u64
+    assert format_disk_space(406226u64) == "396.7 GB"
+    assert format_disk_space(1572864u64) == "1.5 TB"
+
+    assert is_safe_lmstudio_relpath("mradermacher/MN-12B-Mag-Mell-R1-GGUF")
+    assert !is_safe_lmstudio_relpath("../etc/passwd")
+    assert !is_safe_lmstudio_relpath("owner/..")
+    assert !is_safe_lmstudio_relpath("single")
+    assert !is_safe_lmstudio_relpath("a/b/c")
+
+    provide { std.sys.MemFs } {
+        let root = "/mem/lmstudio/models"
+        try {
+            std.sys.Fs.make_dir_all("$root/openmodelkit/LFM3-Test")?
+            std.sys.Fs.write_atomic("$root/openmodelkit/LFM3-Test/model.gguf", "weights")?
+        } catch {
+            std.sys.IoError { .. } => assert false,
+        }
+        assert remove_lmstudio_model_under(root, "openmodelkit/LFM3-Test")
+        let still = try { std.sys.Fs.exists("$root/openmodelkit/LFM3-Test")? } catch { std.sys.IoError { .. } => true }
+        assert !still
     }
 }

@@ -607,6 +607,8 @@ fn synthesize_local_model(tag: str) -> ModelSpec {
         gpu_vendor: GpuVendor.None,
         cpu_cores: 4u64,
         unified_memory: false,
+        disk_free_mb: 0u64,
+        disk_total_mb: 0u64,
     }
     let est_gb_x10: u64 = match estimate_hf_name_fit(dummy_hw, clean) {
         .Some((_, _, est_bytes)) => {

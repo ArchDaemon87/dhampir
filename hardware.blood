@@ -28,6 +28,8 @@ pub struct HardwareProfile {
     gpu_vendor: GpuVendor,
     cpu_cores: u64,
     unified_memory: bool,
+    disk_free_mb: u64,
+    disk_total_mb: u64,
 }
 
 // Blood's typed effect system lets us swap real hardware probing
@@ -174,6 +176,66 @@ pub fn parse_cpu_cores(text: str) -> u64 {
     1u64
 }
 
+// Parses `df -Pk <dir>` output and returns (free_mb, total_mb).
+pub fn parse_df_pk_mb(text: str) -> (u64, u64) {
+    let line_idx: u64 = 0u64
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() {
+            continue
+        }
+        line_idx = line_idx + 1u64
+        if line_idx == 1u64 {
+            continue // skip header row
+        }
+        let norm = line.replace("\t", " ")
+        let raw_cols = norm.split(" ")
+        let cols = std.Vec.new<str>()
+        for c in raw_cols {
+            let t = c.trim()
+            if !t.is_empty() {
+                cols.push(t)
+            }
+        }
+        // POSIX `df -Pk`: <fs> <1024-blocks> <used> <available> <capacity%> <mount>
+        // Find the first run of 3 strict integers (handles filesystem paths with spaces).
+        let i: u64 = 0u64
+        while i + 2u64 < cols.len() {
+            if parse_strict_u64(cols[i]) is .Some(total_kb) {
+                if parse_strict_u64(cols[i + 1u64]) is .Some(_) {
+                    if parse_strict_u64(cols[i + 2u64]) is .Some(avail_kb) {
+                        return (avail_kb / 1024u64, total_kb / 1024u64)
+                    }
+                }
+            }
+            i = i + 1u64
+        }
+    }
+    (0u64, 0u64)
+}
+
+pub fn format_disk_space(mb: u64) -> str {
+    if mb >= 1048576u64 {
+        let tenths = (mb * 10u64) / 1048576u64
+        let whole = tenths / 10u64
+        let frac = tenths % 10u64
+        if frac == 0u64 {
+            "$whole TB"
+        } else {
+            "$whole.$frac TB"
+        }
+    } else {
+        let tenths = (mb * 10u64) / 1024u64
+        let whole = tenths / 10u64
+        let frac = tenths % 10u64
+        if frac == 0u64 {
+            "$whole GB"
+        } else {
+            "$whole.$frac GB"
+        }
+    }
+}
+
 fn run_capture(program: str, move args: std.Vec<str>) -> std.Option<str> needs { std.sys.Process } {
     let cmd = std.sys.Command {
         program: program.clone(),
@@ -295,6 +357,17 @@ pub layer HardwareProbe.Live: HardwareProbe needs { std.sys.Fs, std.sys.Process 
             }
         }
 
+        let disk_free_mb: u64 = 0u64
+        let disk_total_mb: u64 = 0u64
+        let df_args = std.Vec.new<str>()
+        df_args.push("-c")
+        df_args.push("df -Pk \"$${HOME:-/}\"")
+        if run_capture("sh", move df_args) is .Some(df_out) {
+            let (free_mb, total_mb) = parse_df_pk_mb(df_out)
+            disk_free_mb = free_mb
+            disk_total_mb = total_mb
+        }
+
         HardwareProfile {
             ram_mb,
             vram_mb,
@@ -302,6 +375,8 @@ pub layer HardwareProbe.Live: HardwareProbe needs { std.sys.Fs, std.sys.Process 
             gpu_vendor,
             cpu_cores,
             unified_memory: false,
+            disk_free_mb,
+            disk_total_mb,
         }
     }
 }

@@ -1483,3 +1483,155 @@ pub fn send_desktop_notification_with_dir(has_gui: bool, data_dir: str, title: s
 pub fn send_desktop_notification(title: str, body: str, urgent: bool, click_opens_web: bool) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     send_desktop_notification_with_dir(has_graphical_session(), dhampir_data_dir(), title, body, urgent, click_opens_web)
 }
+
+fn is_safe_path_segment(seg: str) -> bool {
+    if seg.is_empty() || seg == "." || seg == ".." || seg.starts_with(".") || seg.len() > 160u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < seg.len() {
+        let b = seg.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8
+        if !ok {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+// Strict validator for LM Studio `<author>/<repo>` relative paths so deletion
+// can never escape the models directory.
+pub fn is_safe_lmstudio_relpath(rel: str) -> bool {
+    let trimmed = rel.trim()
+    let parts = trimmed.split("/")
+    if parts.len() != 2u64 {
+        return false
+    }
+    is_safe_path_segment(parts[0]) && is_safe_path_segment(parts[1])
+}
+
+pub fn remove_lmstudio_model_under(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    if !is_safe_lmstudio_relpath(rel) {
+        return false
+    }
+    let full = "$root/$rel"
+    let exists = try { std.sys.Fs.exists(full)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return false
+    }
+    let removed = try {
+        std.sys.Fs.remove_tree(full)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if removed {
+        // Tidy up empty author folder if no other models remain under it.
+        let parts = rel.trim().split("/")
+        if parts.len() == 2u64 {
+            let author_dir = "$root/${parts[0]}"
+            let rem = try { std.sys.Fs.list(author_dir)? } catch { std.sys.IoError { .. } => std.Vec.new<std.sys.DirEntry>() }
+            if rem.is_empty() {
+                let _ = try { std.sys.Fs.remove(author_dir)?; () } catch { std.sys.IoError { .. } => () }
+            }
+        }
+    }
+    removed
+}
+
+fn delete_ollama_tag(tag: str) -> (bool, str) needs { std.sys.Process, std.sys.Net, std.sys.Clock } {
+    let clean = tag.trim()
+    if clean.is_empty() || clean.len() > 220u64 {
+        return (false, "Invalid Ollama model tag.")
+    }
+    if !command_exists("ollama") {
+        return (false, "Ollama is not installed.")
+    }
+    if !ensure_ollama_running_quiet() {
+        return (false, "Could not start Ollama to remove $clean.")
+    }
+    let args = std.Vec.new<str>()
+    args.push("rm")
+    args.push(clean.clone())
+    let cmd = std.sys.Command {
+        program: "ollama",
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 30000000000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return (false, "Could not run 'ollama rm $clean'."),
+    }
+    if out.timed_out {
+        return (false, "Timed out removing $clean via Ollama.")
+    }
+    if out.status is std.sys.Exit.Code { code: 0u8 } {
+        (true, "")
+    } else {
+        let msg = out.stderr.trim()
+        let fallback = if msg.is_empty() { out.stdout.trim() } else { msg }
+        (false, if fallback.is_empty() { "Ollama could not remove $clean." } else { fallback })
+    }
+}
+
+// Deletes all locally installed Ollama and/or LM Studio copies matching `m`.
+pub fn delete_installed_model(m: ModelSpec) -> (bool, str) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let deleted_any = false
+    let last_err = ""
+
+    // 1. Remove any matching Ollama tags (from disk manifests + live /api/tags)
+    let ollama_tags = scan_ollama_manifests_dir()
+    let all_detected = detect_installed_models()
+    for t in all_detected {
+        // Live /api/tags entries not in LM Studio dirs
+        if !ollama_tags.contains(t) && !is_safe_lmstudio_relpath(t) {
+            ollama_tags.push(t.clone())
+        }
+    }
+    for otag in ollama_tags {
+        let single = std.Vec.new<str>()
+        single.push(otag.clone())
+        if is_model_installed(m, single) {
+            let (ok, err) = delete_ollama_tag(otag)
+            if ok {
+                deleted_any = true
+            } else if !err.is_empty() {
+                last_err = err
+            }
+        }
+    }
+
+    // 2. Remove any matching LM Studio model directories
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            let lms_tags = scan_lmstudio_models_dir()
+            for ltag in lms_tags {
+                let single = std.Vec.new<str>()
+                single.push(ltag.clone())
+                if is_model_installed(m, single) {
+                    let r1 = remove_lmstudio_model_under("$home/.lmstudio/models", ltag)
+                    let r2 = remove_lmstudio_model_under("$home/.cache/lm-studio/models", ltag)
+                    if r1 || r2 {
+                        deleted_any = true
+                    } else if last_err.is_empty() {
+                        last_err = "Could not delete LM Studio folder for $ltag."
+                    }
+                }
+            }
+        }
+    }
+
+    if deleted_any {
+        (true, "")
+    } else if !last_err.is_empty() {
+        (false, last_err)
+    } else {
+        (false, "Could not find downloaded files for ${m.name} in Ollama or LM Studio.")
+    }
+}

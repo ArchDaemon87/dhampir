@@ -44,6 +44,9 @@ pub enum TuiMsg {
     Rescan,
     RequestInstall,
     RequestChat,
+    RequestDeleteModel,
+    ConfirmDeleteModel,
+    CancelDeleteModel,
     ResumeSession { index: u64 },
     DeleteSession { index: u64 },
     ConfirmDeleteSession,
@@ -90,6 +93,8 @@ pub struct TuiState {
     status_msg: str,
     rescan_requested: bool,
     install_model_id: std.Option<str>,
+    confirm_delete_model_id: std.Option<str>,
+    delete_model_id: std.Option<str>,
     install_hf_repo: std.Option<str>,
     install_hf_quant: str,
     // Chat
@@ -171,6 +176,8 @@ fn clone_hw(hw: HardwareProfile) -> HardwareProfile {
         gpu_vendor: hw.gpu_vendor,
         cpu_cores: hw.cpu_cores,
         unified_memory: hw.unified_memory,
+        disk_free_mb: hw.disk_free_mb,
+        disk_total_mb: hw.disk_total_mb,
     }
 }
 
@@ -634,7 +641,12 @@ fn draw_top_bar(s: TuiState, mut v: tui.View<TuiMsg>) {
             nav_tab(mut v, "nav_q", "Wiki", s.screen == TuiScreen.Wiki, TuiScreen.Wiki)
         }
         if s.term_cols >= 100u16 {
-            v.text("${s.hw.cpu_cores}c | $ram | $gpu_txt | $backend_txt", tui.TextOptions { foreground: t_muted() })
+            let disk_txt = if s.hw.disk_total_mb > 0u64 {
+                " | ${format_disk_space(s.hw.disk_free_mb)} free"
+            } else {
+                ""
+            }
+            v.text("${s.hw.cpu_cores}c | $ram | $gpu_txt$disk_txt | $backend_txt", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -979,6 +991,7 @@ fn draw_browse_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     v.row(tui.Box { gap: 1u8 }) { mut v =>
                         if sel_installed {
                             action_pill(mut v, "btn_install", btn_label, true, TuiMsg.RequestChat)
+                            action_pill(mut v, "btn_del_model", "Delete (x)", false, TuiMsg.RequestDeleteModel)
                         } else {
                             action_pill(mut v, "btn_install", btn_label, true, TuiMsg.RequestInstall)
                             action_pill(mut v, "btn_chat", "Chat (c)", false, TuiMsg.RequestChat)
@@ -993,13 +1006,36 @@ fn draw_browse_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
 
         draw_status_banner(s, mut v)
 
+        if s.confirm_delete_model_id is .Some(dmid) {
+            let dname = match find_model(dmid) {
+                .Some(dm) => dm.name,
+                .None => clean_local_display_name(dmid),
+            }
+            v.col(tui.Box {
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Hug,
+                background: t_surface_hi(),
+                border: tui.Border.Rounded,
+                border_color: t_accent(),
+                padding: tui.Insets { left: 2u8, right: 2u8, top: 1u8, bottom: 1u8 },
+                gap: 1u8,
+            }) { mut v =>
+                v.text("DELETE INSTALLED MODEL?", tui.TextOptions { foreground: t_accent(), bold: true })
+                v.text("Deleting \"$dname\" permanently removes its downloaded files from your computer and cannot be undone.", tui.TextOptions { foreground: t_text(), wrap: true })
+                v.row(tui.Box { gap: 2u8 }) { mut v =>
+                    action_pill(mut v, "btn_model_del_cancel", "Cancel (n / Esc)", false, TuiMsg.CancelDeleteModel)
+                    action_pill(mut v, "btn_model_del_ok", "Delete Permanently (y)", true, TuiMsg.ConfirmDeleteModel)
+                }
+            }
+        }
+
         // Footer
         v.row(tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("j/k: Move | 0-5: Cat | /: Search | Enter: Action | c: Chat | h: History | f: HF | w: Check | p: Style | ?: Wiki | q: Quit", tui.TextOptions { foreground: t_muted() })
+            v.text("j/k: Move | 0-5: Cat | /: Search | Enter: Action | x: Delete | c: Chat | h: History | f: HF | w: Check | p: Style | ?: Wiki | q: Quit", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -1738,6 +1774,7 @@ fn switch_to_screen(mut s: TuiState, target: TuiScreen) -> tui.Action {
     s.check_typing = false
     s.wiki_typing = false
     s.confirm_delete_idx = .None
+    s.confirm_delete_model_id = .None
     s.status_msg = ""
     if target == TuiScreen.Chat && s.chat_model_id.is_none() {
         return open_chat_for_selected(mut s)
@@ -1846,6 +1883,40 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             }
         },
         TuiMsg.RequestChat => open_chat_for_selected(mut s),
+        TuiMsg.RequestDeleteModel => {
+            let (recs, _) = tui_ordered_recs(s)
+            if recs.len() > 0u64 {
+                let idx = tui_clamp_index(s.selected_idx, recs.len())
+                let m = recs[idx].model
+                if is_model_installed(m, s.installed_tags) {
+                    s.confirm_delete_model_id = .Some(m.id.clone())
+                    tui.Action.Redraw
+                } else {
+                    s.status_msg = "That model is not installed on your computer."
+                    tui.Action.Redraw
+                }
+            } else {
+                tui.Action.None
+            }
+        },
+        TuiMsg.ConfirmDeleteModel => {
+            let picked: std.Option<str> = match s.confirm_delete_model_id {
+                .Some(mid) => .Some(mid.clone()),
+                .None => .None,
+            }
+            match move picked {
+                .Some(mid) => {
+                    s.confirm_delete_model_id = .None
+                    s.delete_model_id = .Some(move mid)
+                    tui.Action.Quit
+                },
+                .None => tui.Action.None,
+            }
+        },
+        TuiMsg.CancelDeleteModel => {
+            s.confirm_delete_model_id = .None
+            tui.Action.Redraw
+        },
         TuiMsg.ResumeSession { index } => resume_session_at(mut s, index),
         TuiMsg.DeleteSession { index } => {
             if index < s.saved_sessions.len() {
@@ -2484,6 +2555,25 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             }
 
             if has_blocking_mods(mods) { return tui.Action.None }
+            let pending_del_model: std.Option<str> = match s.confirm_delete_model_id {
+                .Some(dmid) => .Some(dmid.clone()),
+                .None => .None,
+            }
+            if pending_del_model is .Some(dmid) {
+                if code == 121u32 || code == 89u32 { // y / Y
+                    s.confirm_delete_model_id = .None
+                    s.delete_model_id = .Some(move dmid)
+                    return tui.Action.Quit
+                }
+                if code == 110u32 || code == 78u32 || code == terminal.KEY_ESCAPE { // n / N / Esc
+                    s.confirm_delete_model_id = .None
+                    return tui.Action.Redraw
+                }
+                return tui.Action.None
+            }
+            if code == 120u32 || code == 88u32 { // x / X -> delete installed model
+                return on_msg(mut s, TuiMsg.RequestDeleteModel)
+            }
             if code == 113u32 || code == 81u32 || code == terminal.KEY_ESCAPE { return tui.Action.Quit }
             if code == 106u32 || code == terminal.KEY_DOWN {
                 let (recs, _) = tui_ordered_recs(s)
@@ -2795,6 +2885,8 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             status_msg: status_msg.clone(),
             rescan_requested: false,
             install_model_id: .None,
+            confirm_delete_model_id: .None,
+            delete_model_id: .None,
             install_hf_repo: .None,
             install_hf_quant: "",
             chat_model_id: chat_model_id.clone(),
@@ -3020,6 +3112,37 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         }
 
         saved_sessions = load_sessions(dir)
+
+        if state.delete_model_id is .Some(dmid) {
+            let all_now = all_models_with_installed(installed_tags)
+            let found_m: std.Option<ModelSpec> = .None
+            let target_lo = to_ascii_lower(dmid)
+            for item in all_now {
+                if to_ascii_lower(item.id) == target_lo
+                    || to_ascii_lower(item.ollama_tag) == target_lo
+                    || to_ascii_lower(item.lmstudio_id) == target_lo {
+                    found_m = .Some(clone_model(item))
+                    break
+                }
+            }
+            match found_m {
+                .Some(m) => {
+                    let (ok, err) = delete_installed_model(m)
+                    hw = HardwareProbe.probe()
+                    installed_tags = detect_installed_models()
+                    if ok {
+                        status_msg = "Deleted ${m.name} from your computer."
+                    } else {
+                        status_msg = if err.is_empty() { "Could not delete ${m.name}." } else { err }
+                    }
+                },
+                .None => {
+                    status_msg = "Model not found."
+                },
+            }
+            screen = TuiScreen.Browse
+            continue
+        }
 
         if state.rescan_requested {
             hw = HardwareProbe.probe()

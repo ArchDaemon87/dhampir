@@ -7,6 +7,8 @@ pub struct WebHardware {
     gpu_name: str,
     cpu_cores: u64,
     unified_memory: bool,
+    disk_free_mb: u64,
+    disk_total_mb: u64,
 }
 
 @derive(Copy, std.Json)
@@ -85,6 +87,17 @@ pub struct WebDeleteResp {
 }
 
 @derive(std.Json)
+pub struct WebDeleteModelReq {
+    model_id: str,
+}
+
+@derive(std.Json)
+pub struct WebDeleteModelResp {
+    ok: bool,
+    error: str,
+}
+
+@derive(std.Json)
 pub struct WebHealthResp {
     ok: bool,
     app: str,
@@ -128,6 +141,8 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
             gpu_name: hw.gpu_name,
             cpu_cores: hw.cpu_cores,
             unified_memory: hw.unified_memory,
+            disk_free_mb: hw.disk_free_mb,
+            disk_total_mb: hw.disk_total_mb,
         },
         backends: WebBackends {
             ollama_installed: bs.ollama_installed,
@@ -374,6 +389,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
         b.add(http.Method.Post, "/api/persona", 11u32)?
         b.add(http.Method.Get, "/api/health", 12u32)?
         b.add(http.Method.Get, "/dhampir", 13u32)?
+        b.add(http.Method.Post, "/api/models/delete", 14u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -616,6 +632,40 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
         }
         if rid == 12u32 {
             return http.Response.json(200u16, WebHealthResp { ok: true, app: "dhampir" })
+        }
+        if rid == 14u32 {
+            if check_post_csrf(req) is .Some(deny) { return deny }
+            let body = try { req.json<WebDeleteModelReq>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let target_id = body.model_id.trim()
+            if target_id.is_empty() {
+                return http.Response.json(400u16, WebDeleteModelResp { ok: false, error: "Missing model_id." })
+            }
+            let installed_tags = detect_installed_models()
+            let all = all_models_with_installed(installed_tags)
+            let found: std.Option<ModelSpec> = .None
+            let target_lo = to_ascii_lower(target_id)
+            for item in all {
+                if to_ascii_lower(item.id) == target_lo
+                    || to_ascii_lower(item.ollama_tag) == target_lo
+                    || to_ascii_lower(item.lmstudio_id) == target_lo {
+                    found = .Some(clone_model(item))
+                    break
+                }
+            }
+            let m = match found {
+                .Some(spec) => spec,
+                .None => return http.Response.json(404u16, WebDeleteModelResp { ok: false, error: "Model not found." }),
+            }
+            let (ok, err_msg) = delete_installed_model(m)
+            if ok {
+                send_desktop_notification("Model removed: ${m.name}", "Deleted from your computer and freed drive space.", false, true)
+                return http.Response.json(200u16, WebDeleteModelResp { ok: true, error: "" })
+            }
+            let out_err = if err_msg.is_empty() { "Could not delete ${m.name}." } else { err_msg }
+            send_desktop_notification("Could not delete ${m.name}", out_err, true, true)
+            return http.Response.json(200u16, WebDeleteModelResp { ok: false, error: out_err })
         }
         http.Response.status_json(404u16)
     }

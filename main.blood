@@ -25,6 +25,11 @@ fn print_hardware_summary(hw: HardwareProfile, bs: BackendStatus) needs { std.sy
     } else {
         say("  GPU       : ${hw.gpu_name} ($vendor)")
     }
+    if hw.disk_total_mb > 0u64 {
+        let free_s = format_disk_space(hw.disk_free_mb)
+        let total_s = format_disk_space(hw.disk_total_mb)
+        say("  Drive     : $free_s free of $total_s")
+    }
     let ol = if bs.ollama_installed { "ready" } else { "not found" }
     let lm = if bs.lmstudio_installed { "ready" } else { "not found" }
     say("  Installers: Ollama [$ol] | LM Studio [$lm]")
