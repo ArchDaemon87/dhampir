@@ -169,7 +169,31 @@ dhampir --version                      # Show version
 
 ---
 
-## Requirements
+## Install on Arch Linux / Omarchy (Recommended)
+
+Pre-built Arch Linux packages (`.pkg.tar.zst`) are automatically built and tested on Arch Linux for every release on the **[GitHub Releases](https://github.com/ArchDaemon87/dhampir/releases)** page — no Blood compiler or manual file copying needed:
+
+```sh
+curl -fLO https://github.com/ArchDaemon87/dhampir/releases/download/v0.1.0-beta/dhampir-0.1.0beta-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dhampir-0.1.0beta-1-x86_64.pkg.tar.zst
+```
+
+Installing the package automatically sets up everything needed for an optimal out-of-the-box experience:
+- **Native binary & assets:** `/usr/bin/dhampir`, `/usr/share/dhampir/assets/`, and `/usr/share/dhampir/dhampir-tray.py`
+- **Desktop integration:** App launcher entries (**Dhampir** and **Dhampir Web** in `Super + Space`), Daphne icons, and native system tray support
+- **Core runtime dependencies:** `ollama`, `curl`, `python-gobject`, `libnotify`, and `hicolor-icon-theme`
+- **Automatic GPU acceleration guidance:** On install, `pacman` detects your GPU vendor and prints the exact one-line command if you haven't installed GPU acceleration yet:
+  - **AMD Radeon:** `sudo pacman -S ollama-rocm` *(or `ollama-vulkan` for older/integrated AMD GPUs)*
+  - **NVIDIA:** `sudo pacman -S ollama-cuda`
+  - **Intel Arc / Vulkan:** `sudo pacman -S ollama-vulkan`
+
+*(If you previously installed Dhampir manually into `~/.local/bin/dhampir` or `~/.local/share/applications/dhampir*.desktop`, remove those local copies so the system package isn't shadowed.)*
+
+---
+
+## Build from Source
+
+### Requirements
 
 - [Blood](https://github.com/anomalyco/blood) (`0.0.21`)
 - Clang 16+
@@ -178,16 +202,16 @@ dhampir --version                      # Show version
 - Python 3 + `python-gobject` (optional, for the native system tray icon)
 - [Ollama](https://ollama.com) (recommended default backend) and/or [LM Studio](https://lmstudio.ai) CLI (`lms`)
 
-## Build & Test
+### Build & Test
 
 ```sh
 bin/build      # Compiles native binary -> build/dhampir
 bin/test       # Runs blood check, blood test (26 tests), and build verification
 ```
 
-## Desktop Launcher (One-Click Web App & Tray Icon)
+### Manual Local Desktop Launcher Setup
 
-To launch the Gothic Castle Web App straight from the Omarchy app launcher (`Super + Space`) with no terminal window:
+If building from source instead of installing the Arch package:
 
 ```sh
 install -Dm755 build/dhampir ~/.local/bin/dhampir
