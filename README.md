@@ -93,6 +93,7 @@ cp assets/* ~/.local/share/dhampir/assets/
 install -Dm755 share/dhampir-tray.py ~/.local/share/dhampir/dhampir-tray.py
 install -Dm644 share/dhampir.png ~/.local/share/icons/hicolor/512x512/apps/dhampir.png
 install -Dm644 share/dhampir-web.png ~/.local/share/icons/hicolor/512x512/apps/dhampir-web.png
+install -Dm644 share/dhampir-tray.png ~/.local/share/icons/hicolor/256x256/apps/dhampir-tray.png
 install -Dm644 share/dhampir.desktop ~/.local/share/applications/dhampir.desktop
 install -Dm644 share/dhampir-web.desktop ~/.local/share/applications/dhampir-web.desktop
 update-desktop-database ~/.local/share/applications

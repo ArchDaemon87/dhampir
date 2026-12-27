@@ -119,14 +119,16 @@ MENU_XML = """
 
 def find_icon_theme_path(data_dir: str) -> str:
     candidates = [
-        os.path.expanduser("~/.local/share/icons/hicolor/512x512/apps"),
         os.path.expanduser("~/.local/share/icons/hicolor/256x256/apps"),
+        os.path.expanduser("~/.local/share/icons/hicolor/512x512/apps"),
+        "/usr/share/icons/hicolor/256x256/apps",
         "/usr/share/icons/hicolor/512x512/apps",
         os.path.join(data_dir, "assets"),
+        data_dir,
         os.path.expanduser("~/Work/dhampir/share"),
     ]
     for path in candidates:
-        if os.path.isfile(os.path.join(path, "dhampir-web.png")):
+        if os.path.isfile(os.path.join(path, "dhampir-tray.png")):
             return path
     return ""
 
@@ -303,7 +305,7 @@ class DhampirTray:
         if prop == "WindowId":
             return GLib.Variant("i", 0)
         if prop == "IconName":
-            return GLib.Variant("s", "dhampir-web")
+            return GLib.Variant("s", "dhampir-tray")
         if prop == "IconThemePath":
             return GLib.Variant("s", self.icon_theme_path)
         if prop == "ItemIsMenu":
@@ -312,7 +314,7 @@ class DhampirTray:
             return GLib.Variant("o", MENU_PATH)
         if prop == "ToolTip":
             body = f"Running in background on port {self.port} — click to open, right-click to quit"
-            return GLib.Variant("(sa(iiay)ss)", ("dhampir-web", [], "Dhampir Web", body))
+            return GLib.Variant("(sa(iiay)ss)", ("dhampir-tray", [], "Dhampir Web", body))
         return None
 
     def _handle_menu_call(self, conn, sender, path, iface, method, params, invocation):
