@@ -1,1 +1,5 @@
-* text=auto eol=lf
+# GitHub Linguist does not yet recognize the Blood language (.blood), which makes
+# up >95% of this repository. Exclude the optional tray helper and build scripts
+# from Linguist statistics so GitHub does not misreport the repo as Python.
+share/dhampir-tray.py linguist-vendored
+bin/* linguist-vendored

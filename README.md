@@ -101,7 +101,7 @@ Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) sh
 
 ## Under the Hood: Architecture & Engineering
 
-Dhampir was built to put the **[Blood](https://github.com/anomalyco/blood)** programming language through a real-world desktop application workload:
+Dhampir was built to put the **[Blood](https://github.com/anomalyco/blood)** programming language through a real-world desktop application workload (**~95.5% Blood** across 12,700+ lines of `.blood` source, alongside an optional PyGObject tray helper):
 
 - **Single native binary, zero JS runtime bloat:** One compiled Blood executable (~1.5 MB) drives the CLI, full-screen TUI (`pkg/tui`), and local HTTP server (`pkg/http`) with instant startup and tiny memory overhead.
 - **Typed Algebraic Effects (`service` / `layer` / `provide`):** Every external capability — hardware probing (`HardwareProbe`), filesystem (`std.sys.Fs`), sockets (`std.sys.Net`), subprocesses (`std.sys.Process`), environment (`std.sys.Env`), and clock (`std.sys.Clock`) — is declared explicitly in function signatures via `needs { ... }`. The test suite swaps real OS layers for deterministic mock layers (`FakeLaptop8GB`, `std.sys.MemFs`) to run all 26 unit tests completely offline without touching disk.
@@ -213,6 +213,11 @@ Meet **Daphne**, Dhampir's friendly half-vampire mascot:
 - Chibi sprites (idle / thinking / blood bag): [`assets/daphne-chibi-idle.png`](assets/daphne-chibi-idle.png), [`assets/daphne-chibi-thinking.png`](assets/daphne-chibi-thinking.png), [`assets/daphne-chibi-bloodbag.png`](assets/daphne-chibi-bloodbag.png)
 - Gothic library backdrop: [`assets/castle-bg.jpg`](assets/castle-bg.jpg)
 - App & tray icons: [`share/dhampir.png`](share/dhampir.png), [`share/dhampir-web.png`](share/dhampir-web.png), [`share/dhampir-tray.png`](share/dhampir-tray.png)
+
+## Contributors & Credits
+
+- **Vince ([@ArchDaemon87](https://github.com/ArchDaemon87))** — Creator, product vision, UX design, testing, and direction
+- **Google Antigravity / Gemini** — AI development, architecture, testing, and Daphne mascot artwork collaboration
 
 ## License
 
