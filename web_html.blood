@@ -268,6 +268,37 @@ pub fn web_index_html() -> str {
   }
   .persona-select:focus { border-color: var(--accent); box-shadow: 0 0 10px rgba(219,84,114,.3); }
   .persona-select option { background: #181422; color: #f0eff6; }
+  .persona-scope-bar {
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px;
+    margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+  }
+  .persona-scope-field {
+    display: flex; flex-direction: column; gap: 5px; min-width: 220px; flex: 1;
+  }
+  .persona-scope-field label {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .7px; color: var(--gold); font-weight: 700;
+  }
+  .persona-scope-select {
+    background: rgba(14, 11, 22, 0.92); color: var(--text);
+    border: 1px solid rgba(219,84,114,.42); border-radius: 10px;
+    padding: 8px 12px; font-size: 13px; font-weight: 500; cursor: pointer; outline: none;
+    width: 100%;
+  }
+  .persona-scope-select:focus { border-color: var(--accent); box-shadow: 0 0 12px rgba(219,84,114,.26); }
+  .persona-scope-select:disabled { opacity: .5; cursor: not-allowed; }
+  .persona-scope-select option, .persona-scope-select optgroup { background: #181422; color: #f0eff6; }
+  .persona-scope-meta {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    margin-top: 10px; font-size: 12px; color: var(--muted);
+  }
+  .scope-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); background: rgba(14,11,22,.78);
+    color: var(--text);
+  }
+  .scope-pill.custom {
+    border-color: rgba(219,84,114,.62); background: rgba(219,84,114,.16); color: var(--accent-hi);
+  }
 
   /* Confirmation Modal */
   .modal-backdrop {
@@ -436,7 +467,24 @@ pub fn web_index_html() -> str {
     <section class="view list-view" id="view-personality">
       <div class="card" style="cursor:default;">
         <div class="card-title" style="font-size:20px;">Conversation style</div>
-        <div class="card-meta" style="margin:2px 0 0;">Choose a personality preset for every chat, and refine it further with your own <code>SOUL.md</code>. Both the Web UI and TUI use this automatically.</div>
+        <div class="card-meta" style="margin:2px 0 0;">Set a global default, customize any individual installed model, or fine-tune a single saved chat — including both preset style and <code>SOUL.md</code>.</div>
+        <div class="persona-scope-bar">
+          <div class="persona-scope-field">
+            <label for="persona-model-select">Target Model</label>
+            <select id="persona-model-select" class="persona-scope-select"></select>
+          </div>
+          <div class="persona-scope-field">
+            <label for="persona-chat-select">Saved Chat (for selected model)</label>
+            <select id="persona-chat-select" class="persona-scope-select" disabled></select>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="btn" id="btn-reset-persona" style="display:none;" type="button">Reset to Default</button>
+          </div>
+        </div>
+        <div class="persona-scope-meta">
+          <span class="scope-pill" id="persona-scope-badge">Global Default</span>
+          <span id="persona-scope-hint">Applies to every model and chat unless customized.</span>
+        </div>
       </div>
       <div class="persona-layout">
         <div class="persona-list" id="persona-list"></div>
@@ -444,7 +492,7 @@ pub fn web_index_html() -> str {
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <div class="sec-label" style="margin:0;">SOUL.md (custom persona &amp; rules)</div>
-              <div style="font-size:12px;color:var(--muted);margin-top:2px;">Optional markdown added on top of the selected preset. Saved locally to your machine.</div>
+              <div id="soul-scope-note" style="font-size:12px;color:var(--muted);margin-top:2px;">Optional markdown added on top of the selected preset. Saved locally to your machine.</div>
             </div>
             <div style="display:flex;gap:8px;align-items:center;">
               <span id="persona-status" style="font-size:12px;color:var(--great);"></span>
@@ -679,7 +727,7 @@ function switchTab(name) {
   if (name === 'history') renderHistory();
   if (name === 'chat') renderChat();
   if (name === 'hf' && !state.hfLoadedOnce) { state.hfLoadedOnce = true; searchHF(); }
-  if (name === 'personality') loadPersona();
+  if (name === 'personality') { renderPersonaScopeSelectors(); loadPersona(false); }
   if (name === 'wiki') renderWikiDecoder();
 }
 $$('.tabs .tab').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
@@ -706,11 +754,16 @@ async function loadState() {
   if (!state.chatModelId && state.data.models.length) {
     const inst = state.data.models.find(m => m.installed);
     state.chatModelId = (inst || state.data.models[0]).id;
+    if (!state.chatSessionId && !state.chatPersona) {
+      state.chatPersona = modelDefaultPreset(state.chatModelId);
+    }
   }
   renderHeader();
   renderModels();
   renderHistory();
   renderChat();
+  syncChatPersonaSelect();
+  renderPersonaScopeSelectors();
 }
 
 function formatDiskMb(mb) {
@@ -831,7 +884,7 @@ function renderDetail() {
     state.busyChat = false;
     state.chatModelId = m.id;
     state.chatSessionId = '';
-    state.chatPersona = personaState.active_preset || 'default';
+    state.chatPersona = modelDefaultPreset(m.id);
     state.chatMessages = [];
     syncChatPersonaSelect();
     $('#chat-status').textContent = '';
@@ -892,7 +945,7 @@ async function installModel(m) {
       try { await loadState(); } catch (_) {}
       state.chatModelId = m.id;
       state.chatSessionId = '';
-      state.chatPersona = personaState.active_preset || 'default';
+      state.chatPersona = modelDefaultPreset(m.id);
       state.chatMessages = [];
       syncChatPersonaSelect();
       $('#chat-status').textContent = `${m.name} is installed and ready!`;
@@ -969,7 +1022,7 @@ async function sendChat() {
         session_id: state.chatSessionId,
         model_id: state.chatModelId,
         messages: state.chatMessages,
-        persona: state.chatPersona || personaState.active_preset || 'default'
+        persona: state.chatPersona || modelDefaultPreset(state.chatModelId)
       })
     });
     const out = await res.json();
@@ -1014,7 +1067,7 @@ $('#btn-new-chat').addEventListener('click', () => {
   state.chatGen++;
   state.busyChat = false;
   state.chatSessionId = '';
-  state.chatPersona = personaState.active_preset || 'default';
+  state.chatPersona = modelDefaultPreset(state.chatModelId);
   state.chatMessages = [];
   syncChatPersonaSelect();
   $('#chat-status').textContent = 'New chat started — pick a style anytime!';
@@ -1031,7 +1084,8 @@ function renderHistory() {
     return;
   }
   el.innerHTML = sessions.map(s => {
-    const pName = (personaState.presets || []).find(p => p.id === (s.persona || 'default'))?.name || 'Default';
+    const effPreset = s.persona || modelDefaultPreset(s.model_id);
+    const pName = (personaState.presets || []).find(p => p.id === effPreset)?.name || 'Default';
     return `
     <div class="hist-card">
       <div>
@@ -1052,7 +1106,7 @@ function renderHistory() {
     state.busyChat = false;
     state.chatSessionId = s.id;
     state.chatModelId = s.model_id;
-    state.chatPersona = s.persona || personaState.active_preset || 'default';
+    state.chatPersona = s.persona || modelDefaultPreset(s.model_id);
     state.chatMessages = s.messages.map(m => ({ role: m.role, content: m.content }));
     syncChatPersonaSelect();
     $('#chat-status').textContent = '';
@@ -1145,8 +1199,12 @@ $('#btn-confirm-delete').addEventListener('click', async () => {
       if (state.chatSessionId === action.id) {
         state.chatSessionId = '';
       }
+      if (personaScopeSessionId === action.id) {
+        personaScopeSessionId = '';
+      }
       closeDeleteModal();
       renderHistory();
+      renderPersonaScopeSelectors();
     } else {
       btn.disabled = false;
       closeDeleteModal();
@@ -1583,17 +1641,42 @@ $('#btn-rescan').addEventListener('click', async () => {
   }
 });
 
-// --- Personality Presets & SOUL.md ---
-let personaState = { active_preset: 'default', soul_md: '', presets: [] };
+// --- Personality Presets & SOUL.md (Global -> Model -> Chat) ---
+let personaState = {
+  scope: 'global',
+  model_id: '',
+  session_id: '',
+  has_override: false,
+  active_preset: 'default',
+  global_preset: 'default',
+  soul_md: '',
+  presets: []
+};
+let personaScopeModelId = '';
+let personaScopeSessionId = '';
 let personaLoaded = false;
 let soulDirty = false;
 let personaSaveSeq = 0;
+let personaLoadSeq = 0;
 
 const SOUL_TEMPLATE = `# Companion Chat
 
 **Role:** Friendly local AI companion
 **Mission:** A cozy, private space for everyday chatting, roleplay, brainstorming, and help.
 **Tone:** Stay true to the selected conversation style, keep things natural, and remember everything stays locally on this computer.`;
+
+function modelDefaultPreset(modelId) {
+  if (modelId && state.data?.models) {
+    const m = state.data.models.find(x => x.id === modelId);
+    if (m && m.default_persona) return m.default_persona;
+  }
+  return personaState.global_preset || 'default';
+}
+
+function modelLabelById(modelId) {
+  const m = (state.data?.models || []).find(x => x.id === modelId);
+  return m ? m.name : modelId;
+}
 
 function syncChatPersonaSelect() {
   const sel = $('#chat-persona-select');
@@ -1602,9 +1685,112 @@ function syncChatPersonaSelect() {
   if (presets.length && sel.options.length !== presets.length) {
     sel.innerHTML = presets.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   }
-  const desired = state.chatPersona || personaState.active_preset || 'default';
+  const desired = state.chatPersona || modelDefaultPreset(state.chatModelId);
   const valid = presets.some(p => p.id === desired) ? desired : (presets[0]?.id || 'default');
   sel.value = valid;
+}
+
+function updatePersonaScopeMeta() {
+  const badge = $('#persona-scope-badge');
+  const hint = $('#persona-scope-hint');
+  const resetBtn = $('#btn-reset-persona');
+  const soulNote = $('#soul-scope-note');
+  if (!badge || !hint || !resetBtn) return;
+
+  if (personaScopeSessionId) {
+    const sess = (state.data?.sessions || []).find(s => s.id === personaScopeSessionId);
+    const title = sess ? sess.title : 'Selected Chat';
+    const mName = modelLabelById(personaScopeModelId);
+    badge.classList.toggle('custom', !!personaState.has_override);
+    badge.textContent = personaState.has_override
+      ? `Custom Chat: ${title}`
+      : `Chat: ${title} (inheriting ${mName})`;
+    hint.textContent = personaState.has_override
+      ? `Only this single chat uses this preset and SOUL.md.`
+      : `Currently inheriting from ${mName}. Pick any style or edit SOUL.md to customize just this chat.`;
+    resetBtn.style.display = personaState.has_override ? '' : 'none';
+    resetBtn.textContent = 'Reset to Model Default';
+    if (soulNote) soulNote.textContent = `Custom SOUL.md applied only to "${title}".`;
+  } else if (personaScopeModelId) {
+    const mName = modelLabelById(personaScopeModelId);
+    badge.classList.toggle('custom', !!personaState.has_override);
+    badge.textContent = personaState.has_override
+      ? `Custom Model: ${mName}`
+      : `Model: ${mName} (inheriting Global Default)`;
+    hint.textContent = personaState.has_override
+      ? `All new chats and inherited chats for ${mName} use this preset and SOUL.md.`
+      : `Currently inheriting Global Default. Pick any style or edit SOUL.md to customize ${mName}.`;
+    resetBtn.style.display = personaState.has_override ? '' : 'none';
+    resetBtn.textContent = 'Reset to Global Default';
+    if (soulNote) soulNote.textContent = `Custom SOUL.md for ${mName} (inherited by its chats unless overridden).`;
+  } else {
+    badge.classList.remove('custom');
+    badge.textContent = 'Global Default (All Models)';
+    hint.textContent = 'Applies to every model and chat unless customized.';
+    resetBtn.style.display = 'none';
+    if (soulNote) soulNote.textContent = 'Global SOUL.md added on top of the selected preset. Saved locally to your machine.';
+  }
+}
+
+function renderPersonaScopeSelectors() {
+  const mSel = $('#persona-model-select');
+  const cSel = $('#persona-chat-select');
+  if (!mSel || !cSel) return;
+
+  const models = state.data?.models || [];
+  const sessions = state.data?.sessions || [];
+  const installed = models.filter(m => m.installed);
+  const installedIds = new Set(installed.map(m => m.id));
+  const extraModelIds = [];
+  for (const s of sessions) {
+    if (s.model_id && !installedIds.has(s.model_id) && !extraModelIds.includes(s.model_id)) {
+      extraModelIds.push(s.model_id);
+    }
+  }
+
+  let mHtml = `<option value="">Global Default (All Models)</option>`;
+  if (installed.length) {
+    mHtml += `<optgroup label="Installed Models (${installed.length})">` +
+      installed.map(m => `<option value="${esc(m.id)}">${esc(m.name)}${m.has_persona_override ? ' ★' : ''}</option>`).join('') +
+      `</optgroup>`;
+  } else {
+    mHtml += `<optgroup label="Installed Models"><option value="" disabled>No installed models found yet</option></optgroup>`;
+  }
+  if (extraModelIds.length) {
+    mHtml += `<optgroup label="Other Models with Saved Chats">` +
+      extraModelIds.map(id => `<option value="${esc(id)}">${esc(modelLabelById(id))}</option>`).join('') +
+      `</optgroup>`;
+  }
+  mSel.innerHTML = mHtml;
+
+  const validModel = !personaScopeModelId || installedIds.has(personaScopeModelId) || extraModelIds.includes(personaScopeModelId);
+  if (!validModel) {
+    personaScopeModelId = '';
+    personaScopeSessionId = '';
+  }
+  mSel.value = personaScopeModelId;
+
+  if (!personaScopeModelId) {
+    personaScopeSessionId = '';
+    cSel.disabled = true;
+    cSel.innerHTML = `<option value="">Select an installed model to pick a chat...</option>`;
+  } else {
+    const modelChats = sessions.filter(s => s.model_id === personaScopeModelId);
+    cSel.disabled = false;
+    let cHtml = `<option value="">Model Default (All New Chats)</option>`;
+    if (modelChats.length) {
+      cHtml += modelChats.map(s => `<option value="${esc(s.id)}">${esc(s.title)} (${s.messages.length} msgs)</option>`).join('');
+    } else {
+      cHtml += `<option value="" disabled>No saved chats for this model yet</option>`;
+    }
+    cSel.innerHTML = cHtml;
+    if (personaScopeSessionId && !modelChats.some(s => s.id === personaScopeSessionId)) {
+      personaScopeSessionId = '';
+    }
+    cSel.value = personaScopeSessionId;
+  }
+
+  updatePersonaScopeMeta();
 }
 
 function renderPersonaList() {
@@ -1624,8 +1810,7 @@ function renderPersonaList() {
     const prev = personaState.active_preset;
     personaState.active_preset = row.dataset.preset;
     renderPersonaList();
-    syncChatPersonaSelect();
-    savePersona(prev);
+    savePersona(prev, false);
   };
   $$('[data-preset]').forEach(row => {
     row.addEventListener('click', () => pickRow(row));
@@ -1635,31 +1820,45 @@ function renderPersonaList() {
   });
 }
 
-async function loadPersona() {
+async function loadPersona(forceEditor = false) {
+  const seq = ++personaLoadSeq;
+  const params = new URLSearchParams();
+  if (personaScopeModelId) params.set('model_id', personaScopeModelId);
+  if (personaScopeSessionId) params.set('session_id', personaScopeSessionId);
+  const qs = params.toString();
   try {
-    const res = await fetch('/api/persona');
+    const res = await fetch(qs ? `/api/persona?${qs}` : '/api/persona');
     if (!res.ok) return;
-    personaState = await res.json();
+    const next = await res.json();
+    if (seq !== personaLoadSeq) return;
     const firstLoad = !personaLoaded;
+    personaState = next;
     personaLoaded = true;
     const ed = $('#soul-editor');
-    if (ed && (firstLoad || !soulDirty)) {
+    if (ed && (firstLoad || forceEditor || !soulDirty)) {
       ed.value = personaState.soul_md || '';
+      if (forceEditor) soulDirty = false;
     }
     if ($('#btn-save-persona')) $('#btn-save-persona').disabled = false;
+    renderPersonaScopeSelectors();
     renderPersonaList();
     syncChatPersonaSelect();
     if (state.data) renderHistory();
   } catch (e) {}
 }
 
-async function savePersona(prevPreset) {
+async function savePersona(prevPreset, clearOverride = false) {
   if (!personaLoaded) return;
   const seq = ++personaSaveSeq;
   const ed = $('#soul-editor');
+  const targetModel = personaScopeModelId;
+  const targetSess = personaScopeSessionId;
   const payload = {
     active_preset: personaState.active_preset || 'default',
-    soul_md: ed ? ed.value : (personaState.soul_md || '')
+    soul_md: ed ? ed.value : (personaState.soul_md || ''),
+    model_id: targetModel,
+    session_id: targetSess,
+    clear_override: !!clearOverride
   };
   const st = $('#persona-status');
   try {
@@ -1671,21 +1870,48 @@ async function savePersona(prevPreset) {
     const out = await res.json();
     if (seq !== personaSaveSeq) return;
     if (res.ok && out.ok) {
+      personaState.scope = out.scope || personaState.scope;
+      personaState.has_override = !!out.has_override;
       personaState.active_preset = out.active_preset || payload.active_preset;
+      personaState.global_preset = out.global_preset || personaState.global_preset;
       personaState.soul_md = out.soul_md ?? payload.soul_md;
       soulDirty = false;
+      if (ed && clearOverride) ed.value = personaState.soul_md || '';
+      if (out.sessions && state.data) state.data.sessions = out.sessions;
+      if (state.data?.models) {
+        if (targetModel && !targetSess) {
+          const m = state.data.models.find(x => x.id === targetModel);
+          if (m) {
+            m.default_persona = personaState.active_preset;
+            m.has_persona_override = personaState.has_override;
+          }
+          if (state.chatModelId === targetModel && !state.chatSessionId && !state.chatMessages.length) {
+            state.chatPersona = personaState.active_preset;
+          }
+        } else if (!targetModel && !targetSess) {
+          for (const m of state.data.models) {
+            if (!m.has_persona_override) m.default_persona = personaState.global_preset;
+          }
+          if (!state.chatSessionId && !state.chatMessages.length) {
+            state.chatPersona = modelDefaultPreset(state.chatModelId);
+          }
+        } else if (targetSess && state.chatSessionId === targetSess) {
+          state.chatPersona = personaState.active_preset;
+        }
+      }
+      renderPersonaScopeSelectors();
       renderPersonaList();
       syncChatPersonaSelect();
+      if (state.data) renderHistory();
       if (st) {
         st.style.color = 'var(--great)';
-        st.textContent = 'Saved!';
-        setTimeout(() => { if (st.textContent === 'Saved!') st.textContent = ''; }, 2500);
+        st.textContent = clearOverride ? 'Reset to default!' : 'Saved!';
+        setTimeout(() => { if (st.textContent === 'Saved!' || st.textContent === 'Reset to default!') st.textContent = ''; }, 2500);
       }
     } else {
       if (prevPreset) {
         personaState.active_preset = prevPreset;
         renderPersonaList();
-        syncChatPersonaSelect();
       }
       if (st) {
         st.style.color = 'var(--accent)';
@@ -1697,7 +1923,6 @@ async function savePersona(prevPreset) {
     if (prevPreset) {
       personaState.active_preset = prevPreset;
       renderPersonaList();
-      syncChatPersonaSelect();
     }
     if (st) {
       st.style.color = 'var(--accent)';
@@ -1706,12 +1931,34 @@ async function savePersona(prevPreset) {
   }
 }
 
+if ($('#persona-model-select')) {
+  $('#persona-model-select').addEventListener('change', (e) => {
+    personaScopeModelId = e.target.value;
+    personaScopeSessionId = '';
+    soulDirty = false;
+    renderPersonaScopeSelectors();
+    loadPersona(true);
+  });
+}
+if ($('#persona-chat-select')) {
+  $('#persona-chat-select').addEventListener('change', (e) => {
+    personaScopeSessionId = e.target.value;
+    soulDirty = false;
+    updatePersonaScopeMeta();
+    loadPersona(true);
+  });
+}
+if ($('#btn-reset-persona')) {
+  $('#btn-reset-persona').addEventListener('click', () => {
+    savePersona(personaState.active_preset, true);
+  });
+}
 if ($('#soul-editor')) {
   $('#soul-editor').addEventListener('input', () => { soulDirty = true; });
 }
 if ($('#btn-save-persona')) {
   $('#btn-save-persona').disabled = true;
-  $('#btn-save-persona').addEventListener('click', () => savePersona());
+  $('#btn-save-persona').addEventListener('click', () => savePersona(null, false));
 }
 if ($('#btn-soul-template')) $('#btn-soul-template').addEventListener('click', () => {
   const ed = $('#soul-editor');

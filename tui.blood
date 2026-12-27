@@ -11,6 +11,12 @@ pub enum TuiScreen {
     Wiki,
 }
 
+@derive(std.Eq)
+pub struct ModelPersonaEntry {
+    model_id: str,
+    preset_id: str,
+}
+
 pub enum WorkerJob {
     Chat {
         chat_gen: u64,
@@ -18,7 +24,6 @@ pub enum WorkerJob {
         model_id: str,
         tag: str,
         persona: str,
-        soul_md: str,
         history: std.Vec<ChatMessage>,
     },
     HfSearch {
@@ -30,9 +35,18 @@ pub enum WorkerJob {
         repo: str,
         hw: HardwareProfile,
     },
+    LoadPersonaScope {
+        gen: u64,
+        model_id: str,
+        session_id: str,
+    },
     SavePersona {
+        gen: u64,
+        model_id: str,
+        session_id: str,
         preset_id: str,
         soul_md: str,
+        clear_override: bool,
     },
 }
 
@@ -77,7 +91,29 @@ pub enum TuiMsg {
     PersonaToggleSoulEdit,
     PersonaLoadTemplate,
     PersonaClearSoul,
-    PersonaSaved { ok: bool },
+    PersonaCycleModel,
+    PersonaCycleChat,
+    PersonaResetScope,
+    PersonaScopeLoaded {
+        gen: u64,
+        model_id: str,
+        session_id: str,
+        has_override: bool,
+        active_preset: str,
+        global_preset: str,
+        soul_md: str,
+    },
+    PersonaSaved {
+        gen: u64,
+        ok: bool,
+        model_id: str,
+        session_id: str,
+        has_override: bool,
+        active_preset: str,
+        global_preset: str,
+        soul_md: str,
+        sessions: std.Vec<ChatSession>,
+    },
     WikiLoadExample { text: str },
 }
 
@@ -137,6 +173,12 @@ pub struct TuiState {
     check_scroll_y: u32,
     // Personality & SOUL.md
     default_persona: str,
+    persona_active_preset: str,
+    persona_scope_model_id: str,
+    persona_scope_session_id: str,
+    persona_has_override: bool,
+    persona_scope_gen: u64,
+    model_personas: std.Vec<ModelPersonaEntry>,
     soul_md: str,
     soul_path: str,
     persona_idx: u64,
@@ -195,6 +237,109 @@ fn clone_sessions(list: std.Vec<ChatSession>) -> std.Vec<ChatSession> {
         out.push(clone_session(s))
     }
     out
+}
+
+fn clone_model_personas(list: std.Vec<ModelPersonaEntry>) -> std.Vec<ModelPersonaEntry> {
+    let out = std.Vec.new<ModelPersonaEntry>()
+    for e in list {
+        out.push(ModelPersonaEntry {
+            model_id: e.model_id.clone(),
+            preset_id: e.preset_id.clone(),
+        })
+    }
+    out
+}
+
+fn load_installed_model_personas(data_dir: str, installed_tags: std.Vec<str>, sessions: std.Vec<ChatSession>) -> std.Vec<ModelPersonaEntry> needs { std.sys.Fs } {
+    let out = std.Vec.new<ModelPersonaEntry>()
+    let seen = std.Vec.new<str>()
+    let all = all_models_with_installed(installed_tags)
+    for m in all {
+        if is_model_installed(m, installed_tags) && !seen.contains(m.id) {
+            seen.push(m.id.clone())
+            out.push(ModelPersonaEntry {
+                model_id: m.id.clone(),
+                preset_id: load_effective_model_persona(data_dir, m.id),
+            })
+        }
+    }
+    for sess in sessions {
+        if !sess.model_id.is_empty() && !seen.contains(sess.model_id) {
+            seen.push(sess.model_id.clone())
+            out.push(ModelPersonaEntry {
+                model_id: sess.model_id.clone(),
+                preset_id: load_effective_model_persona(data_dir, sess.model_id),
+            })
+        }
+    }
+    out
+}
+
+fn tui_model_default_preset(s: TuiState, model_id: str) -> str {
+    for e in s.model_personas {
+        if e.model_id == model_id && !e.preset_id.is_empty() {
+            return e.preset_id.clone()
+        }
+    }
+    s.default_persona.clone()
+}
+
+fn tui_upsert_model_persona(mut list: std.Vec<ModelPersonaEntry>, model_id: str, preset_id: str) {
+    let i: u64 = 0u64
+    let n = list.len()
+    while i < n {
+        if list[i].model_id == model_id {
+            let entry = ModelPersonaEntry { model_id: model_id.clone(), preset_id: preset_id.clone() }
+            try { let _ = std.Vec.replace(mut list, i, move entry)? } catch { std.NotFound { .. } => () }
+            return ()
+        }
+        i = i + 1u64
+    }
+    list.push(ModelPersonaEntry { model_id: model_id.clone(), preset_id: preset_id.clone() })
+}
+
+fn tui_persona_scope_model_ids(s: TuiState) -> std.Vec<str> {
+    let out = std.Vec.new<str>()
+    let all = all_models_with_installed(s.installed_tags)
+    for m in all {
+        if is_model_installed(m, s.installed_tags) && !out.contains(m.id) {
+            out.push(m.id.clone())
+        }
+    }
+    for sess in s.saved_sessions {
+        if !sess.model_id.is_empty() && !out.contains(sess.model_id) {
+            out.push(sess.model_id.clone())
+        }
+    }
+    out
+}
+
+fn tui_model_display_label(model_id: str) -> str {
+    match find_model(model_id) {
+        .Some(m) => m.name,
+        .None => clean_local_display_name(model_id),
+    }
+}
+
+fn tui_chats_for_model(sessions: std.Vec<ChatSession>, model_id: str) -> std.Vec<ChatSession> {
+    let out = std.Vec.new<ChatSession>()
+    for sess in sessions {
+        if sess.model_id == model_id {
+            out.push(clone_session(sess))
+        }
+    }
+    out
+}
+
+fn trigger_persona_scope_load(mut s: TuiState) -> tui.Action {
+    s.persona_scope_gen = s.persona_scope_gen + 1u64
+    s.soul_scroll_y = 0u32
+    s.pending_jobs.push(WorkerJob.LoadPersonaScope {
+        gen: s.persona_scope_gen,
+        model_id: s.persona_scope_model_id.clone(),
+        session_id: s.persona_scope_session_id.clone(),
+    })
+    tui.Action.Redraw
 }
 
 fn tui_filtered_recs(s: TuiState) -> std.Vec<Recommendation> {
@@ -731,10 +876,11 @@ fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
     }
     match target_id {
         .Some(mid) => {
+            let eff = tui_model_default_preset(s, mid)
             s.active_chat_gen = s.active_chat_gen + 1u64
             s.chat_model_id = .Some(mid)
             s.chat_session_id = ""
-            s.chat_persona = s.default_persona.clone()
+            s.chat_persona = eff
             s.chat_history.clear()
             s.chat_scroll_y = 0u32
             s.dragging_scrollbar = false
@@ -755,13 +901,14 @@ fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
 fn resume_session_at(mut s: TuiState, index: u64) -> tui.Action {
     if index < s.saved_sessions.len() {
         let sess = clone_session(s.saved_sessions[index])
+        let model_def = tui_model_default_preset(s, sess.model_id)
         s.active_chat_gen = s.active_chat_gen + 1u64
         s.chat_session_id = sess.id
         s.chat_model_id = .Some(sess.model_id)
         s.chat_persona = if !sess.persona.is_empty() && find_persona_preset(sess.persona).is_some() {
             sess.persona
         } else {
-            s.default_persona.clone()
+            model_def
         }
         s.chat_history = sess.messages
         s.chat_input = ""
@@ -1514,9 +1661,41 @@ fn draw_personality_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
     let sel_i = tui_clamp_index(s.persona_idx, presets.len())
     s.persona_idx = sel_i
 
-    let vis_rows = if s.term_rows > 12u16 { (s.term_rows - 10u16).to_u32() } else { 10u32 }
+    let vis_rows = if s.term_rows > 15u16 { (s.term_rows - 13u16).to_u32() } else { 8u32 }
     let sel_row = (sel_i * 2u64 + 2u64).to_u32()
     let p_scroll_y: u32 = if sel_row + 4u32 > vis_rows { sel_row + 4u32 - vis_rows } else { 0u32 }
+
+    let scope_model_lbl = if s.persona_scope_model_id.is_empty() {
+        "Global Default (All Models)"
+    } else {
+        tui_model_display_label(s.persona_scope_model_id)
+    }
+    let scope_chat_lbl = if s.persona_scope_session_id.is_empty() {
+        "Model Default (All New Chats)"
+    } else {
+        let found = "Selected Chat"
+        for sess in s.saved_sessions {
+            if sess.id == s.persona_scope_session_id {
+                found = sess.title.clone()
+                break
+            }
+        }
+        found
+    }
+    let scope_badge = if !s.persona_scope_session_id.is_empty() {
+        if s.persona_has_override { "Custom Chat" } else { "Inherited from Model" }
+    } else if !s.persona_scope_model_id.is_empty() {
+        if s.persona_has_override { "Custom Model" } else { "Inherited from Global" }
+    } else {
+        "Global Default"
+    }
+    let scope_desc = if !s.persona_scope_session_id.is_empty() {
+        "Chat SOUL.md for \"$scope_chat_lbl\""
+    } else if !s.persona_scope_model_id.is_empty() {
+        "Model SOUL.md for $scope_model_lbl"
+    } else {
+        "Global SOUL.md: ${s.soul_path} (shared with Web UI)"
+    }
 
     v.col(tui.Box {
         background: t_bg(),
@@ -1526,6 +1705,32 @@ fn draw_personality_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
         gap: 1u8,
     }) { mut v =>
         draw_top_bar(s, mut v)
+
+        // Scope selector bar: Global -> Installed Model -> Saved Chat
+        v.row(tui.Box {
+            width: tui.Sizing.Fill,
+            height: tui.Sizing.Hug,
+            justify: tui.Justify.SpaceBetween,
+            align: tui.Align.Center,
+            background: t_surface(),
+            border: tui.Border.Rounded,
+            border_color: if s.persona_has_override { t_accent() } else { t_border() },
+            padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
+            gap: 1u8,
+        }) { mut v =>
+            v.row(tui.Box { gap: 1u8, align: tui.Align.Center }) { mut v =>
+                action_pill(mut v, "btn_p_model", "Model: $scope_model_lbl (m)", !s.persona_scope_model_id.is_empty() && s.persona_scope_session_id.is_empty(), TuiMsg.PersonaCycleModel)
+                if !s.persona_scope_model_id.is_empty() {
+                    action_pill(mut v, "btn_p_chat", "Chat: $scope_chat_lbl (c)", !s.persona_scope_session_id.is_empty(), TuiMsg.PersonaCycleChat)
+                }
+            }
+            v.row(tui.Box { gap: 1u8, align: tui.Align.Center }) { mut v =>
+                v.text("[$scope_badge]", tui.TextOptions { foreground: if s.persona_has_override { t_accent() } else { t_gold() }, bold: true })
+                if s.persona_has_override {
+                    action_pill(mut v, "btn_p_reset", "Reset (r)", false, TuiMsg.PersonaResetScope)
+                }
+            }
+        }
 
         v.row(tui.Box { width: tui.Sizing.Fill, height: tui.Sizing.Fill, gap: 1u8 }) { mut v =>
             // Left: 20 Conversation style presets
@@ -1544,7 +1749,7 @@ fn draw_personality_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                 let i: u64 = 0u64
                 for p in presets {
                     let is_sel = i == sel_i
-                    let is_active = p.id == s.default_persona
+                    let is_active = p.id == s.persona_active_preset
                     let row_bg = if is_sel { t_surface_hi() } else { t_surface() }
                     let mark = if is_active { "[*] " } else { "[ ] " }
                     let key = "pers_$i"
@@ -1580,7 +1785,7 @@ fn draw_personality_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     let mode_txt = if s.editing_soul { "EDITING (Esc to save)" } else { "Press e to edit" }
                     v.text(mode_txt, tui.TextOptions { foreground: t_accent(), bold: s.editing_soul })
                 }
-                v.text("File: ${s.soul_path} (shared with Web UI)", tui.TextOptions { foreground: t_muted() })
+                v.text(scope_desc, tui.TextOptions { foreground: t_muted() })
                 v.scroll("soul_scroll", tui.Scroll {
                     width: tui.Sizing.Fill,
                     height: tui.Sizing.Fill,
@@ -1601,7 +1806,7 @@ fn draw_personality_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     v.text(shown, tui.TextOptions { foreground: if s.soul_md.is_empty() && !s.editing_soul { t_muted() } else { t_text() }, wrap: true })
                 }
                 v.row(tui.Box { gap: 1u8 }) { mut v =>
-                    action_pill(mut v, "btn_p_apply", "Set Default (Enter)", true, TuiMsg.PersonaApply)
+                    action_pill(mut v, "btn_p_apply", "Apply Style (Enter)", true, TuiMsg.PersonaApply)
                     action_pill(mut v, "btn_p_edit", if s.editing_soul { "Save SOUL.md (Esc)" } else { "Edit SOUL.md (e)" }, false, TuiMsg.PersonaToggleSoulEdit)
                     action_pill(mut v, "btn_p_tpl", "Starter Template (t)", false, TuiMsg.PersonaLoadTemplate)
                     action_pill(mut v, "btn_p_clr", "Clear (x)", false, TuiMsg.PersonaClearSoul)
@@ -1616,7 +1821,7 @@ fn draw_personality_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             height: tui.Sizing.Hug,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("j/k: Move | Enter: Set Default Style | e: Edit SOUL.md | t: Template | x: Clear | PgUp/PgDn/Wheel: Scroll | Esc: Models", tui.TextOptions { foreground: t_muted() })
+            v.text("m: Model | c: Chat | r: Reset | j/k: Move | Enter: Apply | e: Edit SOUL.md | t: Template | x: Clear | Esc: Models", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -1753,7 +1958,6 @@ fn dispatch_chat_send(mut s: TuiState) -> tui.Action {
         model_id,
         tag,
         persona: s.chat_persona.clone(),
-        soul_md: s.soul_md.clone(),
         history: clone_chat_history(s.chat_history),
     })
     tui.Action.Redraw
@@ -1763,9 +1967,14 @@ fn switch_to_screen(mut s: TuiState, target: TuiScreen) -> tui.Action {
     if s.editing_soul {
         // Persist in-progress SOUL.md edits before leaving the editor
         s.editing_soul = false
+        s.persona_scope_gen = s.persona_scope_gen + 1u64
         s.pending_jobs.push(WorkerJob.SavePersona {
-            preset_id: s.default_persona.clone(),
+            gen: s.persona_scope_gen,
+            model_id: s.persona_scope_model_id.clone(),
+            session_id: s.persona_scope_session_id.clone(),
+            preset_id: s.persona_active_preset.clone(),
             soul_md: s.soul_md.clone(),
+            clear_override: false,
         })
     }
     s.dragging_scrollbar = false
@@ -1784,7 +1993,8 @@ fn switch_to_screen(mut s: TuiState, target: TuiScreen) -> tui.Action {
         return trigger_hf_search(mut s)
     }
     if target == TuiScreen.Personality {
-        s.persona_idx = persona_index_of(s.default_persona)
+        s.persona_idx = persona_index_of(s.persona_active_preset)
+        return trigger_persona_scope_load(mut s)
     }
     tui.Action.Redraw
 }
@@ -1794,14 +2004,19 @@ fn apply_selected_persona(mut s: TuiState) -> tui.Action {
     let idx = tui_clamp_index(s.persona_idx, presets.len())
     let id = presets[idx].id.clone()
     let name = presets[idx].name.clone()
-    s.default_persona = id.clone()
-    if s.chat_history.is_empty() && s.chat_session_id.is_empty() {
-        s.chat_persona = id.clone()
+    s.persona_active_preset = id.clone()
+    if s.persona_scope_model_id.is_empty() && s.persona_scope_session_id.is_empty() {
+        s.default_persona = id.clone()
     }
-    s.status_msg = "Saving default style '$name'..."
+    s.persona_scope_gen = s.persona_scope_gen + 1u64
+    s.status_msg = "Saving style '$name'..."
     s.pending_jobs.push(WorkerJob.SavePersona {
+        gen: s.persona_scope_gen,
+        model_id: s.persona_scope_model_id.clone(),
+        session_id: s.persona_scope_session_id.clone(),
         preset_id: id,
         soul_md: s.soul_md.clone(),
+        clear_override: false,
     })
     tui.Action.Redraw
 }
@@ -1945,9 +2160,13 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             tui.Action.Redraw
         },
         TuiMsg.ClearChat => {
+            let next_p = match s.chat_model_id {
+                .Some(mid) => tui_model_default_preset(s, mid),
+                .None => s.default_persona.clone(),
+            }
             s.active_chat_gen = s.active_chat_gen + 1u64
             s.chat_session_id = ""
-            s.chat_persona = s.default_persona.clone()
+            s.chat_persona = next_p
             s.chat_history.clear()
             s.chat_scroll_y = 0u32
             s.waiting_reply = false
@@ -2052,9 +2271,14 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             if s.editing_soul {
                 s.editing_soul = false
                 s.status_msg = "Saving SOUL.md..."
+                s.persona_scope_gen = s.persona_scope_gen + 1u64
                 s.pending_jobs.push(WorkerJob.SavePersona {
-                    preset_id: s.default_persona.clone(),
+                    gen: s.persona_scope_gen,
+                    model_id: s.persona_scope_model_id.clone(),
+                    session_id: s.persona_scope_session_id.clone(),
+                    preset_id: s.persona_active_preset.clone(),
                     soul_md: s.soul_md.clone(),
+                    clear_override: false,
                 })
             } else {
                 s.editing_soul = true
@@ -2065,9 +2289,14 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
         TuiMsg.PersonaLoadTemplate => {
             s.soul_md = tui_soul_template()
             s.soul_scroll_y = 0u32
+            s.persona_scope_gen = s.persona_scope_gen + 1u64
             s.pending_jobs.push(WorkerJob.SavePersona {
-                preset_id: s.default_persona.clone(),
+                gen: s.persona_scope_gen,
+                model_id: s.persona_scope_model_id.clone(),
+                session_id: s.persona_scope_session_id.clone(),
+                preset_id: s.persona_active_preset.clone(),
                 soul_md: s.soul_md.clone(),
+                clear_override: false,
             })
             s.status_msg = "Loaded starter SOUL.md template!"
             tui.Action.Redraw
@@ -2075,14 +2304,129 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
         TuiMsg.PersonaClearSoul => {
             s.soul_md = ""
             s.soul_scroll_y = 0u32
+            s.persona_scope_gen = s.persona_scope_gen + 1u64
             s.pending_jobs.push(WorkerJob.SavePersona {
-                preset_id: s.default_persona.clone(),
+                gen: s.persona_scope_gen,
+                model_id: s.persona_scope_model_id.clone(),
+                session_id: s.persona_scope_session_id.clone(),
+                preset_id: s.persona_active_preset.clone(),
                 soul_md: "",
+                clear_override: false,
             })
             s.status_msg = "Cleared SOUL.md."
             tui.Action.Redraw
         },
-        TuiMsg.PersonaSaved { ok } => {
+        TuiMsg.PersonaCycleModel => {
+            let models = tui_persona_scope_model_ids(s)
+            if models.is_empty() {
+                s.persona_scope_model_id = ""
+                s.persona_scope_session_id = ""
+                s.status_msg = "No installed models yet — editing Global Default."
+                return tui.Action.Redraw
+            }
+            if s.persona_scope_model_id.is_empty() {
+                s.persona_scope_model_id = models[0].clone()
+            } else {
+                let next_mid = ""
+                let i: u64 = 0u64
+                while i < models.len() {
+                    if models[i] == s.persona_scope_model_id {
+                        if i + 1u64 < models.len() {
+                            next_mid = models[i + 1u64].clone()
+                        }
+                        break
+                    }
+                    i = i + 1u64
+                }
+                s.persona_scope_model_id = next_mid
+            }
+            s.persona_scope_session_id = ""
+            s.status_msg = ""
+            trigger_persona_scope_load(mut s)
+        },
+        TuiMsg.PersonaCycleChat => {
+            if s.persona_scope_model_id.is_empty() {
+                s.status_msg = "Press m to select an installed model first."
+                return tui.Action.Redraw
+            }
+            let chats = tui_chats_for_model(s.saved_sessions, s.persona_scope_model_id)
+            if chats.is_empty() {
+                s.persona_scope_session_id = ""
+                s.status_msg = "No saved chats for this model yet."
+                return tui.Action.Redraw
+            }
+            if s.persona_scope_session_id.is_empty() {
+                s.persona_scope_session_id = chats[0].id.clone()
+            } else {
+                let next_sid = ""
+                let i: u64 = 0u64
+                while i < chats.len() {
+                    if chats[i].id == s.persona_scope_session_id {
+                        if i + 1u64 < chats.len() {
+                            next_sid = chats[i + 1u64].id.clone()
+                        }
+                        break
+                    }
+                    i = i + 1u64
+                }
+                s.persona_scope_session_id = next_sid
+            }
+            s.status_msg = ""
+            trigger_persona_scope_load(mut s)
+        },
+        TuiMsg.PersonaResetScope => {
+            if !s.persona_has_override {
+                return tui.Action.None
+            }
+            s.persona_scope_gen = s.persona_scope_gen + 1u64
+            s.status_msg = "Resetting to parent default..."
+            s.pending_jobs.push(WorkerJob.SavePersona {
+                gen: s.persona_scope_gen,
+                model_id: s.persona_scope_model_id.clone(),
+                session_id: s.persona_scope_session_id.clone(),
+                preset_id: "",
+                soul_md: "",
+                clear_override: true,
+            })
+            tui.Action.Redraw
+        },
+        TuiMsg.PersonaScopeLoaded { gen, model_id, session_id, has_override, active_preset, global_preset, soul_md } => {
+            if gen != s.persona_scope_gen {
+                return tui.Action.None
+            }
+            s.persona_scope_model_id = model_id
+            s.persona_scope_session_id = session_id
+            s.persona_has_override = has_override
+            s.persona_active_preset = active_preset.clone()
+            s.default_persona = global_preset
+            s.soul_md = soul_md
+            s.persona_idx = persona_index_of(active_preset)
+            tui.Action.Redraw
+        },
+        TuiMsg.PersonaSaved { gen, ok, model_id, session_id, has_override, active_preset, global_preset, soul_md, sessions } => {
+            s.saved_sessions = sessions
+            s.default_persona = global_preset.clone()
+            if !model_id.is_empty() && session_id.is_empty() {
+                tui_upsert_model_persona(mut s.model_personas, model_id.clone(), active_preset.clone())
+                if s.chat_model_id == .Some(model_id.clone()) && s.chat_session_id.is_empty() && s.chat_history.is_empty() {
+                    s.chat_persona = active_preset.clone()
+                }
+            } else if !session_id.is_empty() && s.chat_session_id == session_id {
+                s.chat_persona = active_preset.clone()
+            } else if model_id.is_empty() && session_id.is_empty() {
+                if s.chat_session_id.is_empty() && s.chat_history.is_empty() {
+                    s.chat_persona = match s.chat_model_id {
+                        .Some(mid) => tui_model_default_preset(s, mid),
+                        .None => global_preset,
+                    }
+                }
+            }
+            if gen == s.persona_scope_gen {
+                s.persona_has_override = has_override
+                s.persona_active_preset = active_preset.clone()
+                s.soul_md = soul_md
+                s.persona_idx = persona_index_of(active_preset)
+            }
             if s.screen == TuiScreen.Personality {
                 s.status_msg = if ok { "Personality saved!" } else { "Could not save personality to disk." }
             }
@@ -2484,6 +2828,9 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                     return tui.Action.Redraw
                 }
                 if is_enter_key(code) { return apply_selected_persona(mut s) }
+                if code == 109u32 || code == 77u32 { return on_msg(mut s, TuiMsg.PersonaCycleModel) }
+                if code == 99u32 || code == 67u32 { return on_msg(mut s, TuiMsg.PersonaCycleChat) }
+                if code == 114u32 || code == 82u32 { return on_msg(mut s, TuiMsg.PersonaResetScope) }
                 if code == 101u32 || code == 69u32 { return on_msg(mut s, TuiMsg.PersonaToggleSoulEdit) }
                 if code == 116u32 || code == 84u32 { return on_msg(mut s, TuiMsg.PersonaLoadTemplate) }
                 if code == 120u32 || code == 88u32 { return on_msg(mut s, TuiMsg.PersonaClearSoul) }
@@ -2824,6 +3171,11 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
     let saved_sessions = load_sessions(dir)
     let installed_tags = detect_installed_models()
     let default_persona = load_active_persona(pdir)
+    let persona_active_preset = default_persona.clone()
+    let persona_scope_model_id = ""
+    let persona_scope_session_id = ""
+    let persona_has_override = false
+    let model_personas = load_installed_model_personas(pdir, installed_tags, saved_sessions)
     let soul_md = load_soul_md(pdir)
 
     let screen = TuiScreen.Browse
@@ -2923,9 +3275,15 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             check_file_idx,
             check_scroll_y,
             default_persona: default_persona.clone(),
+            persona_active_preset: persona_active_preset.clone(),
+            persona_scope_model_id: persona_scope_model_id.clone(),
+            persona_scope_session_id: persona_scope_session_id.clone(),
+            persona_has_override,
+            persona_scope_gen: 0u64,
+            model_personas: clone_model_personas(model_personas),
             soul_md: soul_md.clone(),
             soul_path: soul_md_path(pdir),
-            persona_idx: persona_index_of(default_persona),
+            persona_idx: persona_index_of(persona_active_preset),
             editing_soul: false,
             soul_scroll_y: 0u32,
             wiki_input: wiki_input.clone(),
@@ -2941,11 +3299,12 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                 loop {
                     let job = try { req_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
                     match move job {
-                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, soul_md: job_soul, history } => {
+                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, history } => {
                             let eff_persona = match find_persona_preset(persona) {
                                 .Some(p) => p.id,
-                                .None => load_active_persona(pdir),
+                                .None => load_effective_chat_persona(pdir, dir, model_id, session_id),
                             }
+                            let job_soul = load_effective_chat_soul(pdir, model_id, session_id)
                             let sys_prompt = build_system_prompt(eff_persona, job_soul)
                             let with_sys = apply_system_prompt(history, sys_prompt)
                             let (ok, reply) = ollama_chat_reply_result(tag, with_sys)
@@ -3020,10 +3379,99 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             }
                             let _ = waker.wake()
                         },
-                        WorkerJob.SavePersona { preset_id, soul_md: smd } => {
-                            let ok1 = save_active_persona(pdir, preset_id)
-                            let ok2 = save_soul_md(pdir, smd)
-                            let _ = reply_sink.send(TuiMsg.PersonaSaved { ok: ok1 && ok2 })
+                        WorkerJob.LoadPersonaScope { gen, model_id, session_id } => {
+                            let gp = load_active_persona(pdir)
+                            if !session_id.is_empty() && is_safe_session_id(session_id) {
+                                let eff_model = match find_session_by_id(dir, session_id) {
+                                    .Some(sess) => sess.model_id,
+                                    .None => model_id.clone(),
+                                }
+                                let _ = reply_sink.send(TuiMsg.PersonaScopeLoaded {
+                                    gen,
+                                    model_id: eff_model.clone(),
+                                    session_id: session_id.clone(),
+                                    has_override: has_chat_persona_override(pdir, dir, eff_model, session_id),
+                                    active_preset: load_effective_chat_persona(pdir, dir, eff_model, session_id),
+                                    global_preset: gp,
+                                    soul_md: load_effective_chat_soul(pdir, eff_model, session_id),
+                                })
+                            } else if !model_id.is_empty() {
+                                let _ = reply_sink.send(TuiMsg.PersonaScopeLoaded {
+                                    gen,
+                                    model_id: model_id.clone(),
+                                    session_id: "",
+                                    has_override: has_model_persona_override(pdir, model_id),
+                                    active_preset: load_effective_model_persona(pdir, model_id),
+                                    global_preset: gp,
+                                    soul_md: load_effective_model_soul(pdir, model_id),
+                                })
+                            } else {
+                                let _ = reply_sink.send(TuiMsg.PersonaScopeLoaded {
+                                    gen,
+                                    model_id: "",
+                                    session_id: "",
+                                    has_override: false,
+                                    active_preset: gp.clone(),
+                                    global_preset: gp,
+                                    soul_md: load_soul_md(pdir),
+                                })
+                            }
+                            let _ = waker.wake()
+                        },
+                        WorkerJob.SavePersona { gen, model_id, session_id, preset_id, soul_md: smd, clear_override } => {
+                            let ok = if !session_id.is_empty() && is_safe_session_id(session_id) {
+                                if clear_override {
+                                    clear_chat_persona(pdir, dir, session_id)
+                                } else {
+                                    let ok1 = match find_persona_preset(preset_id) {
+                                        .Some(p) => update_session_persona(dir, session_id, p.id),
+                                        .None => false,
+                                    }
+                                    let ok2 = save_chat_soul(pdir, session_id, smd)
+                                    ok1 && ok2
+                                }
+                            } else if !model_id.is_empty() {
+                                if clear_override {
+                                    clear_model_persona(pdir, model_id)
+                                } else {
+                                    save_model_persona(pdir, model_id, preset_id, smd)
+                                }
+                            } else {
+                                let ok1 = save_active_persona(pdir, preset_id)
+                                let ok2 = save_soul_md(pdir, smd)
+                                ok1 && ok2
+                            }
+                            let gp = load_active_persona(pdir)
+                            let (ho, ap, sm) = if !session_id.is_empty() && is_safe_session_id(session_id) {
+                                let eff_model = match find_session_by_id(dir, session_id) {
+                                    .Some(sess) => sess.model_id,
+                                    .None => model_id.clone(),
+                                }
+                                (
+                                    has_chat_persona_override(pdir, dir, eff_model, session_id),
+                                    load_effective_chat_persona(pdir, dir, eff_model, session_id),
+                                    load_effective_chat_soul(pdir, eff_model, session_id),
+                                )
+                            } else if !model_id.is_empty() {
+                                (
+                                    has_model_persona_override(pdir, model_id),
+                                    load_effective_model_persona(pdir, model_id),
+                                    load_effective_model_soul(pdir, model_id),
+                                )
+                            } else {
+                                (false, gp.clone(), load_soul_md(pdir))
+                            }
+                            let _ = reply_sink.send(TuiMsg.PersonaSaved {
+                                gen,
+                                ok,
+                                model_id,
+                                session_id,
+                                has_override: ho,
+                                active_preset: ap,
+                                global_preset: gp,
+                                soul_md: sm,
+                                sessions: load_sessions(dir),
+                            })
                             let _ = waker.wake()
                         },
                     }
@@ -3082,6 +3530,11 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         check_file_idx = state.check_file_idx
         check_scroll_y = state.check_scroll_y
         default_persona = state.default_persona
+        persona_active_preset = state.persona_active_preset
+        persona_scope_model_id = state.persona_scope_model_id
+        persona_scope_session_id = state.persona_scope_session_id
+        persona_has_override = state.persona_has_override
+        model_personas = state.model_personas
         soul_md = state.soul_md
         wiki_input = state.wiki_input
         wiki_scroll_y = state.wiki_scroll_y
@@ -3091,10 +3544,17 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
 
         if state.delete_session_id is .Some(del_id) {
             let deleted = delete_session(dir, del_id)
-            if deleted && chat_session_id == del_id {
-                chat_session_id = ""
+            if deleted {
+                let _ = clear_chat_soul(pdir, del_id)
+                if chat_session_id == del_id {
+                    chat_session_id = ""
+                }
+                if persona_scope_session_id == del_id {
+                    persona_scope_session_id = ""
+                }
             }
             saved_sessions = load_sessions(dir)
+            model_personas = load_installed_model_personas(pdir, installed_tags, saved_sessions)
             if history_idx >= saved_sessions.len() && saved_sessions.len() > 0u64 {
                 history_idx = saved_sessions.len() - 1u64
             } else if saved_sessions.is_empty() {
@@ -3130,6 +3590,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                     let (ok, err) = delete_installed_model(m)
                     hw = HardwareProbe.probe()
                     installed_tags = detect_installed_models()
+                    model_personas = load_installed_model_personas(pdir, installed_tags, saved_sessions)
                     if ok {
                         status_msg = "Deleted ${m.name} from your computer."
                     } else {
@@ -3148,6 +3609,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             hw = HardwareProbe.probe()
             bs = detect_backends()
             installed_tags = detect_installed_models()
+            model_personas = load_installed_model_personas(pdir, installed_tags, saved_sessions)
             status_msg = "Hardware & installed models refreshed."
             continue
         }
@@ -3233,7 +3695,8 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             }
                             chat_model_id = .Some(m.id.clone())
                             chat_session_id = ""
-                            chat_persona = default_persona.clone()
+                            chat_persona = load_effective_model_persona(pdir, m.id)
+                            model_personas = load_installed_model_personas(pdir, installed_tags, saved_sessions)
                             chat_history = std.Vec.new<ChatMessage>()
                             chat_scroll_y = 0u32
                             screen = TuiScreen.Chat

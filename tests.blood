@@ -674,3 +674,74 @@ test "drive space parsing and safe lmstudio model deletion" {
         assert !still
     }
 }
+
+test "per-model and per-chat personality hierarchy and overrides" {
+    // Keys must be filesystem-safe and collision-free across punctuation variants
+    let k1 = persona_model_key("openmodelkit/LFM3-1.7B")
+    let k2 = persona_model_key("openmodelkit_LFM3-1.7B")
+    assert !k1.contains("/") && !k1.contains("..")
+    assert k1 != k2
+    assert k1 == persona_model_key("OPENMODELKIT/lfm3-1.7b")
+
+    provide { std.sys.MemFs } {
+        let data_dir = "/mem/p_hier"
+        let cdir = "$data_dir/chats"
+        let mid_a = "qwen3-8b"
+        let mid_b = "openmodelkit/LFM3-1.7B"
+        let sid_1 = "1700000001-1-qwen3-8b"
+        let sid_2 = "1700000002-1-qwen3-8b"
+
+        // Save global default
+        assert save_active_persona(data_dir, "helpful")
+        assert save_soul_md(data_dir, "Global soul")
+
+        // Create two saved chats for mid_a with empty persona (inheriting)
+        let s1 = ChatSession { id: sid_1.clone(), model_id: mid_a.clone(), title: "Chat One", updated_at: 100u64, messages: std.Vec.new<ChatMessage>(), persona: "" }
+        let s2 = ChatSession { id: sid_2.clone(), model_id: mid_a.clone(), title: "Chat Two", updated_at: 200u64, messages: std.Vec.new<ChatMessage>(), persona: "" }
+        assert save_session(cdir, s1)
+        assert save_session(cdir, s2)
+
+        // Initially everything inherits Global
+        assert !has_model_persona_override(data_dir, mid_a)
+        assert load_effective_model_persona(data_dir, mid_a) == "helpful"
+        assert load_effective_model_soul(data_dir, mid_a) == "Global soul"
+        assert !has_chat_persona_override(data_dir, cdir, mid_a, sid_1)
+        assert load_effective_chat_persona(data_dir, cdir, mid_a, sid_1) == "helpful"
+        assert load_effective_chat_soul(data_dir, mid_a, sid_1) == "Global soul"
+
+        // Customize mid_a -> mid_b still inherits Global, mid_a and its chats inherit Model A
+        assert save_model_persona(data_dir, mid_a, "tsundere", "Model A soul")
+        assert has_model_persona_override(data_dir, mid_a)
+        assert !has_model_persona_override(data_dir, mid_b)
+        assert load_effective_model_persona(data_dir, mid_a) == "tsundere"
+        assert load_effective_model_soul(data_dir, mid_a) == "Model A soul"
+        assert load_effective_model_persona(data_dir, mid_b) == "helpful"
+        assert load_effective_model_soul(data_dir, mid_b) == "Global soul"
+        assert load_effective_chat_persona(data_dir, cdir, mid_a, sid_1) == "tsundere"
+        assert load_effective_chat_soul(data_dir, mid_a, sid_1) == "Model A soul"
+
+        // Customize sid_1 only -> sid_2 still inherits Model A
+        assert update_session_persona(cdir, sid_1, "sardonic")
+        assert save_chat_soul(data_dir, sid_1, "Chat 1 custom soul")
+        assert has_chat_persona_override(data_dir, cdir, mid_a, sid_1)
+        assert !has_chat_persona_override(data_dir, cdir, mid_a, sid_2)
+        assert load_effective_chat_persona(data_dir, cdir, mid_a, sid_1) == "sardonic"
+        assert load_effective_chat_soul(data_dir, mid_a, sid_1) == "Chat 1 custom soul"
+        assert load_effective_chat_persona(data_dir, cdir, mid_a, sid_2) == "tsundere"
+        assert load_effective_chat_soul(data_dir, mid_a, sid_2) == "Model A soul"
+
+        // Reset sid_1 -> falls back to Model A
+        assert clear_chat_persona(data_dir, cdir, sid_1)
+        assert !has_chat_persona_override(data_dir, cdir, mid_a, sid_1)
+        assert load_effective_chat_persona(data_dir, cdir, mid_a, sid_1) == "tsundere"
+        assert load_effective_chat_soul(data_dir, mid_a, sid_1) == "Model A soul"
+
+        // Reset mid_a -> falls back to Global
+        assert clear_model_persona(data_dir, mid_a)
+        assert !has_model_persona_override(data_dir, mid_a)
+        assert load_effective_model_persona(data_dir, mid_a) == "helpful"
+        assert load_effective_model_soul(data_dir, mid_a) == "Global soul"
+        assert load_effective_chat_persona(data_dir, cdir, mid_a, sid_1) == "helpful"
+        assert load_effective_chat_soul(data_dir, mid_a, sid_1) == "Global soul"
+    }
+}

@@ -38,6 +38,8 @@ pub struct WebModel {
     huggingface_id: str,
     huggingface_url: str,
     installed: bool,
+    default_persona: str,
+    has_persona_override: bool,
 }
 
 @derive(std.Json)
@@ -108,6 +110,7 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
     let bs = detect_backends()
     let installed_tags = detect_installed_models()
     let recs = recommend_models(hw, all_models_with_installed(installed_tags))
+    let data_dir = dhampir_data_dir()
     let models = std.Vec.new<WebModel>()
     for r in recs {
         let m = r.model
@@ -131,6 +134,8 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
             huggingface_id: m.huggingface_id.clone(),
             huggingface_url: huggingface_url(m),
             installed: is_model_installed(m, installed_tags),
+            default_persona: load_effective_model_persona(data_dir, m.id),
+            has_persona_override: has_model_persona_override(data_dir, m.id),
         })
     }
     let sessions = load_sessions(chats_dir())
@@ -287,22 +292,36 @@ pub struct WebInstallHfReq {
 
 @derive(std.Json)
 pub struct WebPersonaState {
+    scope: str,
+    model_id: str,
+    session_id: str,
+    has_override: bool,
     active_preset: str,
     soul_md: str,
+    global_preset: str,
     presets: std.Vec<PersonaPreset>,
 }
 
 @derive(std.Json)
 pub struct WebPersonaSaveReq {
-    active_preset: str,
-    soul_md: str,
+    active_preset: str = "",
+    soul_md: str = "",
+    model_id: str = "",
+    session_id: str = "",
+    clear_override: bool = false,
 }
 
 @derive(std.Json)
 pub struct WebPersonaSaveResp {
     ok: bool,
+    scope: str,
+    model_id: str,
+    session_id: str,
+    has_override: bool,
     active_preset: str,
     soul_md: str,
+    global_preset: str,
+    sessions: std.Vec<ChatSession>,
 }
 
 fn is_digits_only(s: str) -> bool {
@@ -436,11 +455,12 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 },
             }
             let data_dir = dhampir_data_dir()
+            let cdir = chats_dir()
             let chosen_persona = match find_persona_preset(body.persona) {
                 .Some(p) => p.id,
-                .None => load_active_persona(data_dir),
+                .None => load_effective_chat_persona(data_dir, cdir, model_id, body.session_id),
             }
-            let soul = load_soul_md(data_dir)
+            let soul = load_effective_chat_soul(data_dir, model_id, body.session_id)
             let sys_prompt = build_system_prompt(chosen_persona, soul)
             let messages_with_sys = apply_system_prompt(clean_msgs, sys_prompt)
             let (ok, reply) = ollama_chat_reply_result(ollama_tag, messages_with_sys)
@@ -516,6 +536,9 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             }
             let dir = chats_dir()
             let ok = delete_session(dir, body.id)
+            if ok {
+                let _ = clear_chat_soul(dhampir_data_dir(), body.id)
+            }
             let sessions = load_sessions(dir)
             return http.Response.json(200u16, WebDeleteResp { ok, sessions })
         }
@@ -605,10 +628,53 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             })
         }
         if rid == 10u32 {
+            let raw_q = try { std.text.from_utf8_slice(req.query())? } catch {
+                std.Malformed { .. } => "",
+            }
+            let q_model = query_param_value(raw_q, "model_id").trim()
+            let q_sess = query_param_value(raw_q, "session_id").trim()
             let data_dir = dhampir_data_dir()
+            let cdir = chats_dir()
+            let global_preset = load_active_persona(data_dir)
+            if !q_sess.is_empty() {
+                if !is_safe_session_id(q_sess) {
+                    return http.Response.error_json(400u16, "bad_session_id", "Invalid session ID.")
+                }
+                let sess_model = match find_session_by_id(cdir, q_sess) {
+                    .Some(s) => s.model_id,
+                    .None => return http.Response.error_json(404u16, "not_found", "Saved chat not found."),
+                }
+                return http.Response.json(200u16, WebPersonaState {
+                    scope: "chat",
+                    model_id: sess_model.clone(),
+                    session_id: q_sess.clone(),
+                    has_override: has_chat_persona_override(data_dir, cdir, sess_model, q_sess),
+                    active_preset: load_effective_chat_persona(data_dir, cdir, sess_model, q_sess),
+                    soul_md: load_effective_chat_soul(data_dir, sess_model, q_sess),
+                    global_preset,
+                    presets: all_persona_presets(),
+                })
+            }
+            if !q_model.is_empty() {
+                return http.Response.json(200u16, WebPersonaState {
+                    scope: "model",
+                    model_id: q_model.clone(),
+                    session_id: "",
+                    has_override: has_model_persona_override(data_dir, q_model),
+                    active_preset: load_effective_model_persona(data_dir, q_model),
+                    soul_md: load_effective_model_soul(data_dir, q_model),
+                    global_preset,
+                    presets: all_persona_presets(),
+                })
+            }
             return http.Response.json(200u16, WebPersonaState {
-                active_preset: load_active_persona(data_dir),
+                scope: "global",
+                model_id: "",
+                session_id: "",
+                has_override: false,
+                active_preset: global_preset.clone(),
                 soul_md: load_soul_md(data_dir),
+                global_preset,
                 presets: all_persona_presets(),
             })
         }
@@ -617,17 +683,84 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             let body = try { req.json<WebPersonaSaveReq>()? } catch {
                 http.Answered { answer } => return answer,
             }
+            let data_dir = dhampir_data_dir()
+            let cdir = chats_dir()
+            let req_model = body.model_id.trim()
+            let req_sess = body.session_id.trim()
+
+            if !req_sess.is_empty() {
+                if !is_safe_session_id(req_sess) {
+                    return http.Response.error_json(400u16, "bad_session_id", "Invalid session ID.")
+                }
+                let sess_model = match find_session_by_id(cdir, req_sess) {
+                    .Some(s) => s.model_id,
+                    .None => return http.Response.error_json(404u16, "not_found", "Saved chat not found."),
+                }
+                let ok = if body.clear_override {
+                    clear_chat_persona(data_dir, cdir, req_sess)
+                } else {
+                    let canonical = match find_persona_preset(body.active_preset) {
+                        .Some(p) => p.id,
+                        .None => return http.Response.error_json(400u16, "bad_preset", "Unknown personality preset."),
+                    }
+                    let ok1 = update_session_persona(cdir, req_sess, canonical)
+                    let ok2 = save_chat_soul(data_dir, req_sess, body.soul_md)
+                    ok1 && ok2
+                }
+                let status: u16 = if ok { 200u16 } else { 500u16 }
+                return http.Response.json(status, WebPersonaSaveResp {
+                    ok,
+                    scope: "chat",
+                    model_id: sess_model.clone(),
+                    session_id: req_sess.clone(),
+                    has_override: has_chat_persona_override(data_dir, cdir, sess_model, req_sess),
+                    active_preset: load_effective_chat_persona(data_dir, cdir, sess_model, req_sess),
+                    soul_md: load_effective_chat_soul(data_dir, sess_model, req_sess),
+                    global_preset: load_active_persona(data_dir),
+                    sessions: load_sessions(cdir),
+                })
+            }
+
+            if !req_model.is_empty() {
+                let ok = if body.clear_override {
+                    clear_model_persona(data_dir, req_model)
+                } else {
+                    if find_persona_preset(body.active_preset).is_none() {
+                        return http.Response.error_json(400u16, "bad_preset", "Unknown personality preset.")
+                    }
+                    save_model_persona(data_dir, req_model, body.active_preset, body.soul_md)
+                }
+                let status: u16 = if ok { 200u16 } else { 500u16 }
+                return http.Response.json(status, WebPersonaSaveResp {
+                    ok,
+                    scope: "model",
+                    model_id: req_model.clone(),
+                    session_id: "",
+                    has_override: has_model_persona_override(data_dir, req_model),
+                    active_preset: load_effective_model_persona(data_dir, req_model),
+                    soul_md: load_effective_model_soul(data_dir, req_model),
+                    global_preset: load_active_persona(data_dir),
+                    sessions: load_sessions(cdir),
+                })
+            }
+
             if find_persona_preset(body.active_preset).is_none() {
                 return http.Response.error_json(400u16, "bad_preset", "Unknown personality preset.")
             }
-            let data_dir = dhampir_data_dir()
             let ok1 = save_active_persona(data_dir, body.active_preset)
             let ok2 = save_soul_md(data_dir, body.soul_md)
             let status: u16 = if ok1 && ok2 { 200u16 } else { 500u16 }
+            let gp = load_active_persona(data_dir)
             return http.Response.json(status, WebPersonaSaveResp {
                 ok: ok1 && ok2,
-                active_preset: load_active_persona(data_dir),
+                scope: "global",
+                model_id: "",
+                session_id: "",
+                has_override: false,
+                active_preset: gp.clone(),
                 soul_md: load_soul_md(data_dir),
+                global_preset: gp,
+                sessions: load_sessions(cdir),
             })
         }
         if rid == 12u32 {

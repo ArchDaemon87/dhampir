@@ -196,6 +196,41 @@ pub fn load_sessions(dir: str) -> std.Vec<ChatSession> needs { std.sys.Fs } {
     out
 }
 
+pub fn find_session_by_id(dir: str, id: str) -> std.Option<ChatSession> needs { std.sys.Fs } {
+    if !is_safe_session_id(id) {
+        return .None
+    }
+    let path = "$dir/$id.json"
+    let raw = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let decoded: std.Option<ChatSession> = try { .Some(std.json.decode<ChatSession>(raw)?) } catch { std.json.Bad { .. } => .None }
+    if decoded is .Some(sess) {
+        if is_safe_session_id(sess.id) && sess.id == id {
+            return .Some(sess)
+        }
+    }
+    .None
+}
+
+pub fn update_session_persona(dir: str, id: str, preset_id: str) -> bool needs { std.sys.Fs } {
+    match find_session_by_id(dir, id) {
+        .Some(sess) => {
+            let updated = ChatSession {
+                id: sess.id,
+                model_id: sess.model_id,
+                title: sess.title,
+                updated_at: sess.updated_at,
+                messages: sess.messages,
+                persona: preset_id.clone(),
+            }
+            save_session(dir, updated)
+        },
+        .None => false,
+    }
+}
+
 pub fn delete_session(dir: str, id: str) -> bool needs { std.sys.Fs } {
     if !is_safe_session_id(id) {
         return false

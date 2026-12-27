@@ -8,11 +8,13 @@ Open Web, Open TUI, Notifications On/Off, and Quit Dhampir completely.
 """
 
 import argparse
+import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import time
 
 from gi.repository import Gio, GLib
 
@@ -212,14 +214,95 @@ class DhampirTray:
         else:
             spawn_detached([self.dhampir_bin])
 
-    def quit_all(self) -> None:
-        if self.parent_pid > 1:
+    def _close_webapp_windows(self) -> None:
+        """Close any standalone Dhampir Web app windows on Hyprland / Sway / X11."""
+        if shutil.which("hyprctl"):
             try:
-                os.kill(self.parent_pid, signal.SIGTERM)
+                out = subprocess.check_output(
+                    ["hyprctl", "clients", "-j"],
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                )
+                clients = json.loads(out.decode("utf-8", errors="replace"))
+            except Exception:
+                clients = []
+            for c in clients:
+                addr = str(c.get("address") or "")
+                if not addr:
+                    continue
+                cls = str(c.get("class") or "").lower()
+                init_cls = str(c.get("initialClass") or "").lower()
+                title = str(c.get("title") or "")
+                is_dhampir_webapp = (
+                    (("127.0.0.1" in cls or "localhost" in cls) and "dhampir" in cls)
+                    or (("127.0.0.1" in init_cls or "localhost" in init_cls) and "dhampir" in init_cls)
+                    or (
+                        title == "Dhampir — Local AI Model Finder"
+                        and any(cls.startswith(p) for p in ("chrome-", "chromium-", "brave-", "vivaldi-", "msedge-", "opera-", "helium-"))
+                    )
+                )
+                if is_dhampir_webapp:
+                    try:
+                        subprocess.run(
+                            ["hyprctl", "dispatch", "closewindow", f"address:{addr}"],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=2,
+                        )
+                    except Exception:
+                        pass
+            return
+
+        if shutil.which("swaymsg"):
+            try:
+                subprocess.run(
+                    ["swaymsg", r'[app_id=".*127\.0\.0\.1.*dhampir.*"] kill'],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                )
+            except Exception:
+                pass
+            return
+
+        if shutil.which("wmctrl"):
+            try:
+                subprocess.run(
+                    ["wmctrl", "-F", "-c", "Dhampir — Local AI Model Finder"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                )
+            except Exception:
+                pass
+
+    def _terminate_pid(self, pid: int) -> None:
+        if pid <= 1 or pid == os.getpid():
+            return
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + 1.2
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
             except ProcessLookupError:
-                pass
+                return
             except PermissionError:
-                pass
+                return
+            time.sleep(0.05)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def quit_all(self) -> None:
+        self._close_webapp_windows()
+        self._terminate_pid(self.parent_pid)
         if shutil.which("omarchy-notification-send"):
             spawn_detached([
                 "omarchy-notification-send",
@@ -229,7 +312,7 @@ class DhampirTray:
                 "-t", "3000",
                 "--transient",
                 "Dhampir closed",
-                "Background web server stopped.",
+                "Dhampir Web and background server stopped.",
             ])
         self.loop.quit()
 
