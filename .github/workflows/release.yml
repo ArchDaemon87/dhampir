@@ -205,11 +205,12 @@ jobs:
           \`\`\`
           EOF
 
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" "${PKG_FILE}" /tmp/release-out/SHA256SUMS.txt --clobber
-            gh release edit "${RELEASE_TAG}" --notes-file /tmp/release-out/NOTES.md
+          if gh release view "${RELEASE_TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${PKG_FILE}" /tmp/release-out/SHA256SUMS.txt --clobber -R "${GITHUB_REPOSITORY}"
+            gh release edit "${RELEASE_TAG}" --notes-file /tmp/release-out/NOTES.md -R "${GITHUB_REPOSITORY}"
           else
             gh release create "${RELEASE_TAG}" "${PKG_FILE}" /tmp/release-out/SHA256SUMS.txt \
+              -R "${GITHUB_REPOSITORY}" \
               --title "Dhampir ${RELEASE_TAG}" \
               --notes-file /tmp/release-out/NOTES.md \
               ${IS_PRE}
