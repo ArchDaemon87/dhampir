@@ -46,6 +46,8 @@ pub enum TuiMsg {
     RequestChat,
     ResumeSession { index: u64 },
     DeleteSession { index: u64 },
+    ConfirmDeleteSession,
+    CancelDeleteSession,
     ClearChat,
     CycleChatPersona,
     SendChat,
@@ -110,6 +112,7 @@ pub struct TuiState {
     installed_tags: std.Vec<str>,
     history_idx: u64,
     history_scroll_y: u32,
+    confirm_delete_idx: std.Option<u64>,
     delete_session_id: std.Option<str>,
     // HF Hub
     hf_query: str,
@@ -1195,6 +1198,28 @@ fn draw_history_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
 
         draw_status_banner(s, mut v)
 
+        if s.confirm_delete_idx is .Some(cidx) {
+            if cidx < count {
+                let ctitle = s.saved_sessions[cidx].title.clone()
+                v.col(tui.Box {
+                    width: tui.Sizing.Fill,
+                    height: tui.Sizing.Hug,
+                    background: t_surface_hi(),
+                    border: tui.Border.Rounded,
+                    border_color: t_accent(),
+                    padding: tui.Insets { left: 2u8, right: 2u8, top: 1u8, bottom: 1u8 },
+                    gap: 1u8,
+                }) { mut v =>
+                    v.text("DELETE SAVED CHAT?", tui.TextOptions { foreground: t_accent(), bold: true })
+                    v.text("Deleting \"$ctitle\" is permanent and cannot be undone.", tui.TextOptions { foreground: t_text(), wrap: true })
+                    v.row(tui.Box { gap: 2u8 }) { mut v =>
+                        action_pill(mut v, "btn_confirm_cancel", "Cancel (n / Esc)", false, TuiMsg.CancelDeleteSession)
+                        action_pill(mut v, "btn_confirm_del", "Delete Permanently (y)", true, TuiMsg.ConfirmDeleteSession)
+                    }
+                }
+            }
+        }
+
         v.row(tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
@@ -1712,6 +1737,7 @@ fn switch_to_screen(mut s: TuiState, target: TuiScreen) -> tui.Action {
     s.hf_typing = false
     s.check_typing = false
     s.wiki_typing = false
+    s.confirm_delete_idx = .None
     s.status_msg = ""
     if target == TuiScreen.Chat && s.chat_model_id.is_none() {
         return open_chat_for_selected(mut s)
@@ -1823,11 +1849,29 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
         TuiMsg.ResumeSession { index } => resume_session_at(mut s, index),
         TuiMsg.DeleteSession { index } => {
             if index < s.saved_sessions.len() {
-                s.delete_session_id = .Some(s.saved_sessions[index].id.clone())
-                tui.Action.Quit
+                s.confirm_delete_idx = .Some(index)
+                tui.Action.Redraw
             } else {
                 tui.Action.None
             }
+        },
+        TuiMsg.ConfirmDeleteSession => {
+            match s.confirm_delete_idx {
+                .Some(index) => {
+                    s.confirm_delete_idx = .None
+                    if index < s.saved_sessions.len() {
+                        s.delete_session_id = .Some(s.saved_sessions[index].id.clone())
+                        tui.Action.Quit
+                    } else {
+                        tui.Action.Redraw
+                    }
+                },
+                .None => tui.Action.None,
+            }
+        },
+        TuiMsg.CancelDeleteSession => {
+            s.confirm_delete_idx = .None
+            tui.Action.Redraw
         },
         TuiMsg.ClearChat => {
             s.active_chat_gen = s.active_chat_gen + 1u64
@@ -2145,6 +2189,21 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             if s.screen == TuiScreen.History {
                 if has_blocking_mods(mods) { return tui.Action.None }
                 let count = s.saved_sessions.len()
+                if s.confirm_delete_idx is .Some(cidx) {
+                    if code == 121u32 || code == 89u32 { // y / Y
+                        s.confirm_delete_idx = .None
+                        if cidx < count {
+                            s.delete_session_id = .Some(s.saved_sessions[cidx].id.clone())
+                            return tui.Action.Quit
+                        }
+                        return tui.Action.Redraw
+                    }
+                    if code == 110u32 || code == 78u32 || code == terminal.KEY_ESCAPE { // n / N / Esc
+                        s.confirm_delete_idx = .None
+                        return tui.Action.Redraw
+                    }
+                    return tui.Action.None
+                }
                 let max_h = history_max_scroll(s)
                 let h_vis = screen_viewport_rows(s.term_rows, 11u16)
                 if code == terminal.KEY_ESCAPE || code == 113u32 || code == 81u32 {
@@ -2175,8 +2234,8 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 if is_enter_key(code) { return resume_session_at(mut s, s.history_idx) }
                 if code == 100u32 || code == 68u32 { // d
                     if s.history_idx < count {
-                        s.delete_session_id = .Some(s.saved_sessions[s.history_idx].id.clone())
-                        return tui.Action.Quit
+                        s.confirm_delete_idx = .Some(s.history_idx)
+                        return tui.Action.Redraw
                     }
                 }
                 return tui.Action.None
@@ -2755,6 +2814,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             installed_tags: clone_str_vec(installed_tags),
             history_idx,
             history_scroll_y,
+            confirm_delete_idx: .None,
             delete_session_id: .None,
             hf_query: hf_query.clone(),
             hf_typing: false,

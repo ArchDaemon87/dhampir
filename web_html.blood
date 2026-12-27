@@ -269,6 +269,29 @@ pub fn web_index_html() -> str {
   .persona-select:focus { border-color: var(--accent); box-shadow: 0 0 10px rgba(219,84,114,.3); }
   .persona-select option { background: #181422; color: #f0eff6; }
 
+  /* Confirmation Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(8, 6, 14, 0.74); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    display: none; align-items: center; justify-content: center; padding: 18px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    width: 100%; max-width: 440px;
+    background: rgba(24, 18, 34, 0.97);
+    border: 1px solid rgba(219,84,114,.68);
+    box-shadow: 0 20px 55px rgba(0,0,0,.72), 0 0 28px rgba(158,34,62,.32);
+    border-radius: 14px; padding: 20px 22px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal-title {
+    margin: 0; font-family: var(--serif); font-variant: small-caps;
+    font-size: 20px; letter-spacing: .8px; color: var(--accent-hi);
+    text-shadow: 0 0 12px rgba(219,84,114,.3);
+  }
+  .modal-body { margin: 0; font-size: 14px; line-height: 1.55; color: var(--text); }
+  .modal-warn { margin: 0; font-size: 12.5px; color: var(--tight); }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+
   /* Desktop-Pet Daphne (real transparent chibi sprites!) */
   .daphne-pet { position: fixed; right: 20px; bottom: 10px; display: flex; flex-direction: column; align-items: flex-end; z-index: 50; pointer-events: none; }
   .daphne-bubble { background: var(--surface-hi); border: 1px solid var(--accent); color: var(--text); font-size: 12px; padding: 7px 11px; border-radius: 12px; margin-bottom: 4px; max-width: 230px; box-shadow: 0 8px 24px rgba(0,0,0,.45); opacity: 0; transform: translateY(6px); transition: .25s ease; }
@@ -485,6 +508,19 @@ pub fn web_index_html() -> str {
       </div>
     </section>
   </main>
+</div>
+
+<!-- Delete Confirmation Modal -->
+<div class="modal-backdrop" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+  <div class="modal-card">
+    <h3 class="modal-title" id="confirm-title">Delete Saved Chat?</h3>
+    <p class="modal-body" id="confirm-body">Deleting this chat is permanent and cannot be undone.</p>
+    <p class="modal-warn">This action is permanent and cannot be undone.</p>
+    <div class="modal-actions">
+      <button class="btn" id="btn-confirm-cancel" type="button">Cancel</button>
+      <button class="btn danger" id="btn-confirm-delete" type="button">Delete Permanently</button>
+    </div>
+  </div>
 </div>
 
 <!-- Desktop-Pet Daphne -->
@@ -1010,32 +1046,67 @@ function renderHistory() {
     setDaphne('idle', '');
     switchTab('chat');
   }));
-  $$('[data-del]').forEach(b => b.addEventListener('click', async () => {
+  $$('[data-del]').forEach(b => b.addEventListener('click', () => {
     const id = b.dataset.del;
-    b.disabled = true;
-    try {
-      const res = await fetch('/api/sessions/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id })
-      });
-      const out = await res.json();
-      if (res.ok && out.ok && out.sessions) {
-        state.data.sessions = out.sessions;
-        if (state.chatSessionId === id) {
-          state.chatSessionId = '';
-        }
-        renderHistory();
-      } else {
-        b.disabled = false;
-        setDaphne('idle', 'Could not delete that chat.');
-      }
-    } catch (e) {
-      b.disabled = false;
-      setDaphne('idle', 'Could not reach Dhampir server.');
-    }
+    const sess = sessions.find(x => x.id === id);
+    openDeleteModal(id, sess ? sess.title : 'this chat');
   }));
 }
+
+let pendingDeleteId = null;
+
+function openDeleteModal(id, title) {
+  pendingDeleteId = id;
+  $('#confirm-body').innerHTML = `Are you sure you want to delete <strong style="color:var(--accent-hi)">${esc(title)}</strong>? Deleting a saved chat is permanent and cannot be undone.`;
+  $('#btn-confirm-delete').disabled = false;
+  $('#confirm-modal').classList.add('open');
+  $('#btn-confirm-cancel').focus();
+}
+
+function closeDeleteModal() {
+  pendingDeleteId = null;
+  $('#confirm-modal').classList.remove('open');
+}
+
+$('#btn-confirm-cancel').addEventListener('click', closeDeleteModal);
+$('#confirm-modal').addEventListener('click', (e) => {
+  if (e.target === $('#confirm-modal')) closeDeleteModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && pendingDeleteId !== null) {
+    closeDeleteModal();
+  }
+});
+$('#btn-confirm-delete').addEventListener('click', async () => {
+  const id = pendingDeleteId;
+  if (!id) return;
+  const btn = $('#btn-confirm-delete');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/sessions/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    });
+    const out = await res.json();
+    if (res.ok && out.ok && out.sessions) {
+      state.data.sessions = out.sessions;
+      if (state.chatSessionId === id) {
+        state.chatSessionId = '';
+      }
+      closeDeleteModal();
+      renderHistory();
+    } else {
+      btn.disabled = false;
+      closeDeleteModal();
+      setDaphne('idle', 'Could not delete that chat.');
+    }
+  } catch (e) {
+    btn.disabled = false;
+    closeDeleteModal();
+    setDaphne('idle', 'Could not reach Dhampir server.');
+  }
+});
 
 function decodeModelName(raw) {
   const tail = String(raw || '').split('/').pop();
