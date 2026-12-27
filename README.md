@@ -90,6 +90,7 @@ To launch the Gothic Castle Web App by clicking its icon in the Omarchy app laun
 install -Dm755 build/dhampir ~/.local/bin/dhampir
 mkdir -p ~/.local/share/dhampir/assets
 cp assets/* ~/.local/share/dhampir/assets/
+install -Dm755 share/dhampir-tray.py ~/.local/share/dhampir/dhampir-tray.py
 install -Dm644 share/dhampir.png ~/.local/share/icons/hicolor/512x512/apps/dhampir.png
 install -Dm644 share/dhampir-web.png ~/.local/share/icons/hicolor/512x512/apps/dhampir-web.png
 install -Dm644 share/dhampir.desktop ~/.local/share/applications/dhampir.desktop
@@ -97,7 +98,7 @@ install -Dm644 share/dhampir-web.desktop ~/.local/share/applications/dhampir-web
 update-desktop-database ~/.local/share/applications
 ```
 
-Clicking **Dhampir Web** starts the local server silently in the background and opens Dhampir in a standalone Omarchy web app window (and clicking it again while already running simply reopens/focuses the window).
+Clicking **Dhampir Web** starts the local server silently in the background with a system tray icon (left-click to reopen, right-click to toggle desktop notifications or quit Dhampir completely) and sends desktop notifications whenever a model replies, finishes installing, or needs your attention.
 
 ## Built with Blood
 

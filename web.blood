@@ -428,7 +428,12 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             let sys_prompt = build_system_prompt(chosen_persona, soul)
             let messages_with_sys = apply_system_prompt(clean_msgs, sys_prompt)
             let (ok, reply) = ollama_chat_reply_result(ollama_tag, messages_with_sys)
+            let display_name = match find_model(model_id) {
+                .Some(m) => m.name,
+                .None => clean_local_display_name(model_id),
+            }
             if !ok {
+                send_desktop_notification("Dhampir needs your attention", reply, true, true)
                 return http.Response.error_json(502u16, "ollama_error", reply)
             }
             let ts = current_unix_secs()
@@ -450,6 +455,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             let dir = chats_dir()
             let saved_ok = save_session(dir, sess)
             let sessions = load_sessions(dir)
+            send_desktop_notification("$display_name replied", reply, false, true)
             return http.Response.json(200u16, WebChatResp {
                 session_id: sid,
                 reply,
@@ -473,6 +479,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             }
             let (ok, err_msg) = run_install_with_msg(backend, m)
             if ok {
+                send_desktop_notification("Model ready: ${m.name}", "Finished installing — click to start chatting.", false, true)
                 return http.Response.json(200u16, WebInstallResp { ok: true, error: "" })
             }
             let err_out = if err_msg.is_empty() {
@@ -480,6 +487,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             } else {
                 err_msg
             }
+            send_desktop_notification("Install needs attention: ${m.name}", err_out, true, true)
             return http.Response.json(200u16, WebInstallResp { ok: false, error: err_out })
         }
         if rid == 6u32 {
@@ -547,24 +555,37 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             }
             if backend == Backend.Ollama {
                 if !ensure_ollama_running_quiet() {
-                    return http.Response.json(200u16, WebInstallResp { ok: false, error: "Could not start Ollama automatically." })
+                    let msg = "Could not start Ollama automatically."
+                    send_desktop_notification("Install needs attention: ${tmp_model.name}", msg, true, true)
+                    return http.Response.json(200u16, WebInstallResp { ok: false, error: msg })
                 }
                 match pull_via_ollama_api_with_msg(tmp_model.ollama_tag) {
-                    .Some((true, _)) => return http.Response.json(200u16, WebInstallResp { ok: true, error: "" }),
-                    .Some((false, msg)) => return http.Response.json(200u16, WebInstallResp {
-                        ok: false,
-                        error: if msg.is_empty() { "Ollama could not pull ${tmp_model.ollama_tag}." } else { "Ollama: $msg" },
-                    }),
-                    .None => return http.Response.json(200u16, WebInstallResp { ok: false, error: "Could not reach Ollama's API." }),
+                    .Some((true, _)) => {
+                        send_desktop_notification("Model ready: ${tmp_model.name}", "Finished installing — click to start chatting.", false, true)
+                        return http.Response.json(200u16, WebInstallResp { ok: true, error: "" })
+                    },
+                    .Some((false, msg)) => {
+                        let out_err = if msg.is_empty() { "Ollama could not pull ${tmp_model.ollama_tag}." } else { "Ollama: $msg" }
+                        send_desktop_notification("Install needs attention: ${tmp_model.name}", out_err, true, true)
+                        return http.Response.json(200u16, WebInstallResp { ok: false, error: out_err })
+                    },
+                    .None => {
+                        let out_err = "Could not reach Ollama's API."
+                        send_desktop_notification("Install needs attention: ${tmp_model.name}", out_err, true, true)
+                        return http.Response.json(200u16, WebInstallResp { ok: false, error: out_err })
+                    },
                 }
             }
             let (ok, err_msg) = run_install_with_msg(backend, tmp_model)
             if ok {
+                send_desktop_notification("Model ready: ${tmp_model.name}", "Finished installing — click to start chatting.", false, true)
                 return http.Response.json(200u16, WebInstallResp { ok: true, error: "" })
             }
+            let out_err = if err_msg.is_empty() { "Install did not finish. Check LM Studio and your connection." } else { err_msg }
+            send_desktop_notification("Install needs attention: ${tmp_model.name}", out_err, true, true)
             return http.Response.json(200u16, WebInstallResp {
                 ok: false,
-                error: if err_msg.is_empty() { "Install did not finish. Check LM Studio and your connection." } else { err_msg },
+                error: out_err,
             })
         }
         if rid == 10u32 {
@@ -665,6 +686,65 @@ fn try_open_browser(url: str, port: u16, wait_for_server: bool) -> bool needs { 
     out.status is std.sys.Exit.Code { code: 0u8 }
 }
 
+fn file_exists_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn resolve_tray_script() -> std.Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let p1 = "share/dhampir-tray.py"
+    if file_exists_quiet(p1) {
+        return .Some(p1)
+    }
+    let p2 = "${dhampir_data_dir()}/dhampir-tray.py"
+    if file_exists_quiet(p2) {
+        return .Some(p2)
+    }
+    let p3 = "/usr/share/dhampir/dhampir-tray.py"
+    if file_exists_quiet(p3) {
+        return .Some(p3)
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            let p4 = "$home/Work/dhampir/share/dhampir-tray.py"
+            if file_exists_quiet(p4) {
+                return .Some(p4)
+            }
+        }
+    }
+    .None
+}
+
+fn try_start_tray(port: u16) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !has_graphical_session() || !command_exists("python3") {
+        return ()
+    }
+    let script_path = match resolve_tray_script() {
+        .Some(p) => p,
+        .None => return (),
+    }
+    let data_dir = dhampir_data_dir()
+    // Capture dhampir's own PID via $PPID before backgrounding so the tray can
+    // cleanly stop this server when the user clicks "Quit Dhampir" and auto-exit
+    // whenever this server stops.
+    let launcher = "PARENT=$$PPID; ( trap '' HUP; exec python3 \"$$1\" --pid \"$$PARENT\" --port \"$$2\" --data-dir \"$$3\" ) </dev/null >/dev/null 2>&1 &"
+    let args = std.Vec.new<str>()
+    args.push("-c")
+    args.push(launcher)
+    args.push("_")
+    args.push(script_path)
+    args.push("$port")
+    args.push(data_dir)
+    let cmd = std.sys.Command {
+        program: "sh",
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 3000000000u64,
+    }
+    let _ = try { let _ = std.sys.Process.run_status(cmd)?; () } catch { std.sys.IoError { .. } => () }
+}
+
 pub fn run_web(port: u16, open_browser: bool) -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let url = "http://127.0.0.1:$port/dhampir"
     if is_dhampir_web_running(port) {
@@ -680,6 +760,9 @@ pub fn run_web(port: u16, open_browser: bool) -> u8 needs { HardwareProbe, std.s
             say("Dhampir Web UI is already running at $url")
         }
         return 0u8
+    }
+    if open_browser {
+        try_start_tray(port)
     }
     let launched = if open_browser { try_open_browser(url, port, true) } else { false }
     say("Dhampir Web UI is ready!")

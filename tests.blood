@@ -614,3 +614,25 @@ test "on-disk ollama manifests and custom installed models" {
     assert custom.creator == "openmodelkit"
     assert is_model_installed(custom, tags)
 }
+
+test "desktop notification preview and preference toggle" {
+    assert format_notification_preview("  Hello\n\tworld!  ", 40u64) == "Hello world!"
+    assert format_notification_preview("This is a long model reply that gets clipped cleanly", 20u64) == "This is a long mo..."
+    provide { std.sys.MemFs } {
+        let dir = "/mem/notif"
+        assert notifications_enabled(dir)
+        try {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write_atomic("$dir/notifications", "off\n")?
+        } catch {
+            std.sys.IoError { .. } => assert false,
+        }
+        assert !notifications_enabled(dir)
+        try {
+            std.sys.Fs.write_atomic("$dir/notifications", "on\n")?
+        } catch {
+            std.sys.IoError { .. } => assert false,
+        }
+        assert notifications_enabled(dir)
+    }
+}

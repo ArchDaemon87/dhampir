@@ -2782,6 +2782,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         }
 
         // Unified background worker: chat, HF Hub search, Will-this-run inspect, and persona save.
+        let has_gui = has_graphical_session()
         scope {
             let worker = fork {
                 let seq: u64 = session_seq
@@ -2796,7 +2797,12 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             let sys_prompt = build_system_prompt(eff_persona, job_soul)
                             let with_sys = apply_system_prompt(history, sys_prompt)
                             let (ok, reply) = ollama_chat_reply_result(tag, with_sys)
+                            let display_name = match find_model(model_id) {
+                                .Some(m) => m.name,
+                                .None => clean_local_display_name(model_id),
+                            }
                             if !ok {
+                                send_desktop_notification_with_dir(has_gui, pdir, "Dhampir needs your attention", reply, true, false)
                                 let _ = reply_sink.send(TuiMsg.ChatReply {
                                     chat_gen,
                                     ok: false,
@@ -2827,6 +2833,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             }
                             let saved_ok = save_session(dir, sess)
                             let saved_opt: std.Option<ChatSession> = if saved_ok { .Some(clone_session(sess)) } else { .None }
+                            send_desktop_notification_with_dir(has_gui, pdir, "$display_name replied", reply, false, false)
                             let _ = reply_sink.send(TuiMsg.ChatReply {
                                 chat_gen,
                                 ok: true,
