@@ -180,6 +180,76 @@ fn scan_lmstudio_root(root: str, mut out: std.Vec<str>) needs { std.sys.Fs } {
     }
 }
 
+fn scan_ollama_manifests_root(root: str, mut out: std.Vec<str>) needs { std.sys.Fs } {
+    let registries = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return () }
+    for reg in registries {
+        if reg.name.starts_with(".") {
+            continue
+        }
+        let reg_dir = "$root/${reg.name}"
+        let namespaces = try { std.sys.Fs.list(reg_dir)? } catch { std.sys.IoError { .. } => continue }
+        for ns in namespaces {
+            if ns.name.starts_with(".") {
+                continue
+            }
+            let ns_dir = "$reg_dir/${ns.name}"
+            let models = try { std.sys.Fs.list(ns_dir)? } catch { std.sys.IoError { .. } => continue }
+            for model in models {
+                if model.name.starts_with(".") {
+                    continue
+                }
+                let model_dir = "$ns_dir/${model.name}"
+                let tags = try { std.sys.Fs.list(model_dir)? } catch { std.sys.IoError { .. } => continue }
+                for tag in tags {
+                    if tag.name.starts_with(".") {
+                        continue
+                    }
+                    let tag_path = "$model_dir/${tag.name}"
+                    // Manifest leaves are files, not subdirectories.
+                    let is_subdir = try {
+                        let _ = std.sys.Fs.list(tag_path)?
+                        true
+                    } catch {
+                        std.sys.IoError { .. } => false,
+                    }
+                    if is_subdir {
+                        continue
+                    }
+                    let entry = if reg.name == "registry.ollama.ai" && ns.name == "library" {
+                        "${model.name}:${tag.name}"
+                    } else if reg.name == "registry.ollama.ai" {
+                        "${ns.name}/${model.name}:${tag.name}"
+                    } else {
+                        "${reg.name}/${ns.name}/${model.name}:${tag.name}"
+                    }
+                    if !out.contains(entry) {
+                        out.push(entry)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Scans Ollama's on-disk manifests directories so installed Ollama models are
+// always discovered even when `ollama serve` is not currently running.
+pub fn scan_ollama_manifests_dir() -> std.Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out = std.Vec.new<str>()
+    if std.sys.Env.var("OLLAMA_MODELS") is .Some(custom) {
+        if !custom.is_empty() {
+            scan_ollama_manifests_root("$custom/manifests", mut out)
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            scan_ollama_manifests_root("$home/.ollama/models/manifests", mut out)
+        }
+    }
+    scan_ollama_manifests_root("/usr/share/ollama/.ollama/models/manifests", mut out)
+    scan_ollama_manifests_root("/var/lib/ollama/.ollama/models/manifests", mut out)
+    out
+}
+
 // Scans `~/.lmstudio/models/<author>/<repo>` (and legacy `~/.cache/lm-studio/models`) so models
 // downloaded via LM Studio/Hermes automatically appear under Installed too.
 pub fn scan_lmstudio_models_dir() -> std.Vec<str> needs { std.sys.Env, std.sys.Fs } {
@@ -193,9 +263,14 @@ pub fn scan_lmstudio_models_dir() -> std.Vec<str> needs { std.sys.Env, std.sys.F
     out
 }
 
-// Queries Ollama's local /api/tags endpoint if running AND checks ~/.lmstudio/models.
+// Queries Ollama's on-disk manifests + live /api/tags (when running) AND ~/.lmstudio/models.
 pub fn detect_installed_models() -> std.Vec<str> needs { std.sys.Net, std.sys.Env, std.sys.Fs } {
     let out = scan_lmstudio_models_dir()
+    for name in scan_ollama_manifests_dir() {
+        if !out.contains(name) {
+            out.push(name.clone())
+        }
+    }
     let timeout = std.os.Timespec { sec: 2i64, nsec: 0i64 }
     let fd = try { std.sys.Net.connect(ollama_addr(), .Some(timeout))? } catch {
         std.sys.IoError { .. } => return out,

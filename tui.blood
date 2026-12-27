@@ -188,7 +188,7 @@ fn clone_sessions(list: std.Vec<ChatSession>) -> std.Vec<ChatSession> {
 }
 
 fn tui_filtered_recs(s: TuiState) -> std.Vec<Recommendation> {
-    let models = all_models()
+    let models = all_models_with_installed(s.installed_tags)
     let by_cat = match s.active_cat {
         .Some(c) => filter_by_category(models, c),
         .None => models,
@@ -701,7 +701,7 @@ fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
         .Some(recs[idx].model.id.clone())
     } else {
         // Fallback to first installed or first catalog model so clicking Chat nav never stalls
-        let all = all_models()
+        let all = all_models_with_installed(s.installed_tags)
         let picked: std.Option<str> = .None
         for m in all {
             if is_model_installed(m, s.installed_tags) {

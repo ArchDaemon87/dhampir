@@ -583,3 +583,34 @@ test "loop 2 regressions: strict http, nested lmstudio, empty reply, sorting, se
     assert lfs_files[0].shard_total == 0u64 // 00000-of-00005 rejected as shard
     assert lfs_files[1].size_bytes == 4500000000u64
 }
+
+test "on-disk ollama manifests and custom installed models" {
+    provide { std.sys.MemFs } {
+        let root = "/mem/ollama/manifests"
+        try {
+            std.sys.Fs.make_dir_all("$root/registry.ollama.ai/library/qwen3")?
+            std.sys.Fs.write_atomic("$root/registry.ollama.ai/library/qwen3/8b", "{}")?
+            std.sys.Fs.make_dir_all("$root/hf.co/igorls/gemma-4-12B-it-heretic-GGUF")?
+            std.sys.Fs.write_atomic("$root/hf.co/igorls/gemma-4-12B-it-heretic-GGUF/Q4_K_M", "{}")?
+        } catch {
+            std.sys.IoError { .. } => assert false,
+        }
+        let found = std.Vec.new<str>()
+        scan_ollama_manifests_root(root, mut found)
+        assert found.contains("qwen3:8b")
+        assert found.contains("hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M")
+    }
+
+    let tags = std.Vec.new<str>()
+    tags.push("qwen3:8b")
+    tags.push("openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK")
+    let combined = all_models_with_installed(tags)
+    let base_count = all_models().len()
+    // qwen3:8b matches catalog (no duplicate), LFM3 is synthesized (+1)
+    assert combined.len() == base_count + 1u64
+    let custom = combined[base_count]
+    assert custom.id == "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK"
+    assert custom.params_label == "1.7B"
+    assert custom.creator == "openmodelkit"
+    assert is_model_installed(custom, tags)
+}

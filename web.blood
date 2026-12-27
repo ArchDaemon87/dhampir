@@ -94,7 +94,7 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
     let hw = HardwareProbe.probe()
     let bs = detect_backends()
     let installed_tags = detect_installed_models()
-    let recs = recommend_models(hw, all_models())
+    let recs = recommend_models(hw, all_models_with_installed(installed_tags))
     let models = std.Vec.new<WebModel>()
     for r in recs {
         let m = r.model

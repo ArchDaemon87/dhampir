@@ -501,6 +501,176 @@ pub fn all_models() -> std.Vec<ModelSpec> {
     out
 }
 
+fn infer_local_origin(raw: str) -> str {
+    let lo = to_ascii_lower(raw)
+    if lo.contains("qwen") || lo.contains("deepseek") || lo.contains("glm") || lo.contains("yi-") || lo.contains("kimi") {
+        "China"
+    } else if lo.contains("mistral") || lo.contains("ministral") || lo.contains("mixtral") || lo.contains("codestral") {
+        "France"
+    } else if lo.contains("llama") || lo.contains("gemma") || lo.contains("phi") || lo.contains("lfm") || lo.contains("olmo") {
+        "United States"
+    } else {
+        "Local / Community"
+    }
+}
+
+fn infer_local_category(raw: str) -> Category {
+    let lo = to_ascii_lower(raw)
+    if lo.contains("coder") || lo.contains("code") || lo.contains("starcoder") || lo.contains("devstral") {
+        Category.Coding
+    } else if lo.contains("math") || lo.contains("r1") || lo.contains("reason") {
+        Category.Math
+    } else if lo.contains("heretic") || lo.contains("mag-mell") || lo.contains("lotus") || lo.contains("uncensored") || lo.contains("abliterated") || lo.contains("-rp") {
+        Category.Companion
+    } else {
+        Category.General
+    }
+}
+
+fn clean_local_display_name(raw: str) -> str {
+    let s = raw.trim()
+    let no_hf = if to_ascii_lower(s).starts_with("hf.co/") {
+        s[6u64..s.len()].clone()
+    } else if to_ascii_lower(s).starts_with("huggingface.co/") {
+        s[15u64..s.len()].clone()
+    } else {
+        s.clone()
+    }
+    // Strip leading owner/ prefix when present.
+    let slash: std.Option<u64> = try { .Some(no_hf.find("/")?) } catch { std.NotFound { .. } => .None }
+    let tail = match slash {
+        .Some(sp) => if sp + 1u64 < no_hf.len() { no_hf[sp + 1u64..no_hf.len()].clone() } else { no_hf },
+        .None => no_hf,
+    }
+    let lo = to_ascii_lower(tail)
+    if lo.ends_with("-gguf") && tail.len() > 5u64 {
+        tail[0u64..tail.len() - 5u64].clone()
+    } else {
+        tail
+    }
+}
+
+fn extract_local_creator(raw: str) -> str {
+    let s = raw.trim()
+    let no_hf = if to_ascii_lower(s).starts_with("hf.co/") {
+        s[6u64..s.len()].clone()
+    } else if to_ascii_lower(s).starts_with("huggingface.co/") {
+        s[15u64..s.len()].clone()
+    } else {
+        s.clone()
+    }
+    let slash: std.Option<u64> = try { .Some(no_hf.find("/")?) } catch { std.NotFound { .. } => .None }
+    match slash {
+        .Some(sp) => if sp > 0u64 { no_hf[0u64..sp].clone() } else { "Local install" },
+        .None => "Local Ollama model",
+    }
+}
+
+fn extract_local_hf_repo(raw: str) -> str {
+    let s = raw.trim()
+    let no_hf = if to_ascii_lower(s).starts_with("hf.co/") {
+        s[6u64..s.len()].clone()
+    } else if to_ascii_lower(s).starts_with("huggingface.co/") {
+        s[15u64..s.len()].clone()
+    } else {
+        s.clone()
+    }
+    let base = strip_quant_suffix(no_hf)
+    let slash: std.Option<u64> = try { .Some(base.find("/")?) } catch { std.NotFound { .. } => .None }
+    match slash {
+        .Some(_) => base,
+        .None => "",
+    }
+}
+
+fn synthesize_local_model(tag: str) -> ModelSpec {
+    let clean = tag.trim()
+    let display = clean_local_display_name(clean)
+    let creator = extract_local_creator(clean)
+    let origin = infer_local_origin(clean)
+    let cat = infer_local_category(clean)
+    let hf_repo = extract_local_hf_repo(clean)
+
+    // Reuse Wiki/HF decoder to extract parameter label and plain-English summary.
+    let params = "Custom"
+    let chips = decode_model_name(clean)
+    for ch in chips {
+        if ch.kind == "Size" {
+            params = ch.tok.clone()
+            break
+        }
+    }
+    let dummy_hw = HardwareProfile {
+        ram_mb: 16384u64,
+        vram_mb: 0u64,
+        gpu_name: "",
+        gpu_vendor: GpuVendor.None,
+        cpu_cores: 4u64,
+        unified_memory: false,
+    }
+    let est_gb_x10: u64 = match estimate_hf_name_fit(dummy_hw, clean) {
+        .Some((_, _, est_bytes)) => {
+            let x10 = (est_bytes * 10u64) / 1073741824u64
+            if x10 < 5u64 { 5u64 } else { x10 }
+        },
+        .None => 40u64,
+    }
+    let est_mb = (est_gb_x10 * 1024u64) / 10u64
+    let min_vram = est_mb + 1024u64
+    let min_ram = est_mb + 3072u64
+
+    let is_hf_or_ollama = to_ascii_lower(clean).starts_with("hf.co/")
+        || clean.contains(":")
+        || hf_repo.is_empty()
+    let ollama_tag = if is_hf_or_ollama { clean.clone() } else { "hf.co/$clean" }
+    let lmstudio_id = if !hf_repo.is_empty() { hf_repo.clone() } else { clean.clone() }
+    let summary = summarize_from_name(clean)
+
+    ModelSpec {
+        id: clean.clone(),
+        name: display,
+        creator: creator,
+        origin_country: origin,
+        category: cat,
+        params_label: params,
+        download_gb_x10: est_gb_x10,
+        context_k: 32u64,
+        min_vram_mb: min_vram,
+        min_ram_mb: min_ram,
+        summary: summary,
+        best_for: "Already installed on your computer — ready to use locally.",
+        tradeoff: "Custom local model detected from Ollama or LM Studio (outside the curated catalog).",
+        ollama_tag: ollama_tag,
+        lmstudio_id: lmstudio_id,
+        huggingface_id: hf_repo,
+    }
+}
+
+// Returns the curated catalog plus synthesized plain-English entries for any
+// locally installed Ollama / LM Studio models not already in the catalog.
+pub fn all_models_with_installed(installed_tags: std.Vec<str>) -> std.Vec<ModelSpec> {
+    let out = all_models()
+    for tag in installed_tags {
+        let trimmed = tag.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let single = std.Vec.new<str>()
+        single.push(trimmed.clone())
+        let matched = false
+        for m in out {
+            if is_model_installed(m, single) {
+                matched = true
+                break
+            }
+        }
+        if !matched {
+            out.push(synthesize_local_model(trimmed))
+        }
+    }
+    out
+}
+
 pub fn find_model(id: str) -> std.Option<ModelSpec> {
     let models = all_models()
     let target = to_ascii_lower(id.trim())
