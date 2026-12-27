@@ -634,17 +634,17 @@ fn is_dhampir_web_running(port: u16) -> bool needs { std.sys.Net } {
     http_status_is_ok(text) && text.contains("\"app\":\"dhampir\"")
 }
 
-fn try_open_browser(url: str, port: u16, wait_for_server: bool, profile_dir: str) -> bool needs { std.sys.Process } {
+fn try_open_browser(url: str, port: u16, wait_for_server: bool) -> bool needs { std.sys.Process } {
     let has_omarchy = command_exists("omarchy-launch-webapp")
     let has_xdg = command_exists("xdg-open")
     if !has_omarchy && !has_xdg {
         return false
     }
     let wait_flag = if wait_for_server { "1" } else { "0" }
-    // Isolate the Chromium --app profile so launching Dhampir Web never opens or
-    // restores a separate regular Chrome browser window, and never fall through
-    // from omarchy-launch-webapp to xdg-open (which would spawn a second tab).
-    let script = "( trap '' HUP; if [ \"$$3\" = \"1\" ]; then i=0; while [ $$i -lt 30 ]; do (exec 3<>/dev/tcp/127.0.0.1/\"$$2\") 2>/dev/null && break; sleep 0.1; i=$$((i+1)); done; fi; if command -v omarchy-launch-webapp >/dev/null 2>&1; then mkdir -p \"$$4\" && touch \"$$4/First Run\"; exec omarchy-launch-webapp \"$$1\" --user-data-dir=\"$$4\" --no-first-run --no-default-browser-check; elif command -v xdg-open >/dev/null 2>&1; then exec xdg-open \"$$1\"; fi ) </dev/null >/dev/null 2>&1 &"
+    // Prefer Omarchy's native web app launcher (hands off cleanly to the
+    // pre-warmed browser without opening a separate browser window) and only
+    // use xdg-open when omarchy-launch-webapp is not installed.
+    let script = "( trap '' HUP; if [ \"$$3\" = \"1\" ]; then i=0; while [ $$i -lt 30 ]; do (exec 3<>/dev/tcp/127.0.0.1/\"$$2\") 2>/dev/null && break; sleep 0.1; i=$$((i+1)); done; fi; if command -v omarchy-launch-webapp >/dev/null 2>&1; then exec omarchy-launch-webapp \"$$1\"; elif command -v xdg-open >/dev/null 2>&1; then exec xdg-open \"$$1\"; fi ) </dev/null >/dev/null 2>&1 &"
     let args = std.Vec.new<str>()
     args.push("-c")
     args.push(script)
@@ -652,7 +652,6 @@ fn try_open_browser(url: str, port: u16, wait_for_server: bool, profile_dir: str
     args.push(url.clone())
     args.push("$port")
     args.push(wait_flag)
-    args.push(profile_dir.clone())
     let prog = if command_exists("bash") { "bash" } else { "sh" }
     let cmd = std.sys.Command {
         program: prog,
@@ -668,10 +667,9 @@ fn try_open_browser(url: str, port: u16, wait_for_server: bool, profile_dir: str
 
 pub fn run_web(port: u16, open_browser: bool) -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let url = "http://127.0.0.1:$port/dhampir"
-    let profile_dir = "${dhampir_data_dir()}/webapp-profile"
     if is_dhampir_web_running(port) {
         if open_browser {
-            let launched = try_open_browser(url, port, false, profile_dir)
+            let launched = try_open_browser(url, port, false)
             if launched {
                 say("Dhampir Web UI is already running! Opening $url")
             } else {
@@ -683,7 +681,7 @@ pub fn run_web(port: u16, open_browser: bool) -> u8 needs { HardwareProbe, std.s
         }
         return 0u8
     }
-    let launched = if open_browser { try_open_browser(url, port, true, profile_dir) } else { false }
+    let launched = if open_browser { try_open_browser(url, port, true) } else { false }
     say("Dhampir Web UI is ready!")
     if !open_browser {
         say("Open this link in your browser:")

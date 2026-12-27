@@ -30,10 +30,15 @@ pub fn preferred_backend(s: BackendStatus) -> std.Option<Backend> {
 }
 
 fn command_exists(program: str) -> bool needs { std.sys.Process } {
+    // Check PATH via `command -v` instead of executing `<program> --version`,
+    // which would trigger side effects for launchers like `omarchy-launch-webapp`.
     let args = std.Vec.new<str>()
-    args.push("--version")
+    args.push("-c")
+    args.push("command -v \"$$1\" >/dev/null 2>&1")
+    args.push("_")
+    args.push(program.clone())
     let cmd = std.sys.Command {
-        program: program.clone(),
+        program: "sh",
         args: move args,
         cwd: "",
         stdout: std.sys.Stream.Null,
