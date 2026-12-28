@@ -825,3 +825,30 @@ test "roleplay asterisk action parsing in chat messages" {
     assert !sblocks[1].is_action && sblocks[1].text == "* Bullet item"
     assert sblocks[2].is_code && sblocks[2].lang == "c" && sblocks[2].text == "int *x = 0;\nreturn *x;"
 }
+
+test "custom chat title sanitization and session renaming" {
+    assert sanitize_custom_title("  My\n\tProject   Chat  ") == "My Project Chat"
+    assert sanitize_custom_title("   \n\t  ") == ""
+
+    provide { std.sys.MemFs } {
+        let dir = "/mem/ren_chats"
+        let s1 = ChatSession {
+            id: "1700000100-1-llama",
+            model_id: "llama3.1-8b",
+            title: "Original title",
+            updated_at: 100u64,
+            messages: std.Vec.new<ChatMessage>(),
+            persona: "tsundere",
+        }
+        assert save_session(dir, s1)
+        assert !rename_session(dir, "1700000100-1-llama", "   ")
+        assert !rename_session(dir, "missing-id", "New Name")
+        assert rename_session(dir, "1700000100-1-llama", "  Castle Roleplay\nArc 1  ")
+        if find_session_by_id(dir, "1700000100-1-llama") is .Some(loaded) {
+            assert loaded.title == "Castle Roleplay Arc 1"
+            assert loaded.persona == "tsundere"
+        } else {
+            assert false
+        }
+    }
+}

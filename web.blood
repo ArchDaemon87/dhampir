@@ -64,11 +64,13 @@ pub struct WebChatReq {
     persona: str = "",
     soul_override: bool = false,
     soul_md: str = "",
+    title: str = "",
 }
 
 @derive(std.Json)
 pub struct WebChatResp {
     session_id: str,
+    title: str,
     reply: str,
     saved_ok: bool,
     sessions: std.Vec<ChatSession>,
@@ -93,6 +95,19 @@ pub struct WebDeleteReq {
 @derive(std.Json)
 pub struct WebDeleteResp {
     ok: bool,
+    sessions: std.Vec<ChatSession>,
+}
+
+@derive(std.Json)
+pub struct WebRenameReq {
+    id: str,
+    title: str,
+}
+
+@derive(std.Json)
+pub struct WebRenameResp {
+    ok: bool,
+    title: str,
     sessions: std.Vec<ChatSession>,
 }
 
@@ -426,6 +441,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
         b.add(http.Method.Get, "/api/health", 12u32)?
         b.add(http.Method.Get, "/dhampir", 13u32)?
         b.add(http.Method.Post, "/api/models/delete", 14u32)?
+        b.add(http.Method.Post, "/api/sessions/rename", 15u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -501,15 +517,26 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             }
             let full = clone_chat_history(clean_msgs)
             full.push(ChatMessage { role: "assistant", content: reply.clone() })
+            let dir = chats_dir()
+            let req_title = sanitize_custom_title(body.title)
+            let eff_title = if !req_title.is_empty() {
+                req_title
+            } else if is_safe_session_id(body.session_id) {
+                match find_session_by_id(dir, body.session_id) {
+                    .Some(prev) => if !prev.title.trim().is_empty() { prev.title } else { make_session_title(full, model_id) },
+                    .None => make_session_title(full, model_id),
+                }
+            } else {
+                make_session_title(full, model_id)
+            }
             let sess = ChatSession {
                 id: sid.clone(),
                 model_id: model_id.clone(),
-                title: make_session_title(full, model_id),
+                title: eff_title.clone(),
                 updated_at: ts,
                 messages: full,
                 persona: chosen_persona,
             }
-            let dir = chats_dir()
             let saved_ok = save_session(dir, sess)
             if saved_ok && body.soul_override {
                 let _ = save_chat_soul(data_dir, sid, body.soul_md)
@@ -518,6 +545,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             send_desktop_notification("$display_name replied", reply, false, true)
             return http.Response.json(200u16, WebChatResp {
                 session_id: sid,
+                title: eff_title,
                 reply,
                 saved_ok,
                 sessions,
@@ -823,6 +851,24 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             let out_err = if err_msg.is_empty() { "Could not delete ${m.name}." } else { err_msg }
             send_desktop_notification("Could not delete ${m.name}", out_err, true, true)
             return http.Response.json(200u16, WebDeleteModelResp { ok: false, error: out_err })
+        }
+        if rid == 15u32 {
+            if check_post_csrf(req) is .Some(deny) { return deny }
+            let body = try { req.json<WebRenameReq>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            if !is_safe_session_id(body.id) {
+                return http.Response.error_json(400u16, "bad_session_id", "Invalid session ID.")
+            }
+            let clean_title = sanitize_custom_title(body.title)
+            if clean_title.is_empty() {
+                return http.Response.error_json(400u16, "empty_title", "Enter a name for this chat.")
+            }
+            let dir = chats_dir()
+            let ok = rename_session(dir, body.id, clean_title)
+            let sessions = load_sessions(dir)
+            let status: u16 = if ok { 200u16 } else { 404u16 }
+            return http.Response.json(status, WebRenameResp { ok, title: clean_title, sessions })
         }
         http.Response.status_json(404u16)
     }

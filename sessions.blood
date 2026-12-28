@@ -214,6 +214,36 @@ pub fn find_session_by_id(dir: str, id: str) -> std.Option<ChatSession> needs { 
     .None
 }
 
+pub fn sanitize_custom_title(raw: str) -> str {
+    let clean = collapse_spaces(raw)
+    if clean.len() <= 80u64 {
+        return clean
+    }
+    let cut = clean.floor_char_boundary(80u64)
+    clean[0u64..cut].trim()
+}
+
+pub fn rename_session(dir: str, id: str, new_title: str) -> bool needs { std.sys.Fs } {
+    let clean = sanitize_custom_title(new_title)
+    if clean.is_empty() {
+        return false
+    }
+    match find_session_by_id(dir, id) {
+        .Some(sess) => {
+            let updated = ChatSession {
+                id: sess.id,
+                model_id: sess.model_id,
+                title: clean,
+                updated_at: sess.updated_at,
+                messages: sess.messages,
+                persona: sess.persona,
+            }
+            save_session(dir, updated)
+        },
+        .None => false,
+    }
+}
+
 pub fn update_session_persona(dir: str, id: str, preset_id: str) -> bool needs { std.sys.Fs } {
     match find_session_by_id(dir, id) {
         .Some(sess) => {

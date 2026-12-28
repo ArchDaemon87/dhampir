@@ -176,6 +176,14 @@ pub fn web_index_html() -> str {
     border-radius: var(--radius); padding: 10px 16px; gap: 10px; flex-wrap: wrap;
   }
   .chat-head strong { font-family: var(--serif); font-size: 17px; }
+  .chat-title-input {
+    background: rgba(12, 9, 20, 0.72); color: var(--text);
+    border: 1px solid rgba(148,118,146,.32); border-radius: 8px;
+    padding: 5px 10px; font-size: 13px; min-width: 190px; max-width: 280px; width: 22vw;
+    outline: none; transition: border-color .15s, box-shadow .15s;
+  }
+  .chat-title-input::placeholder { color: var(--muted); opacity: .75; }
+  .chat-title-input:focus { border-color: var(--accent); box-shadow: 0 0 10px rgba(219,84,114,.25); background: rgba(12, 9, 20, 0.92); }
   .btn.soul-custom { border-color: rgba(219,84,114,.72); color: var(--accent-hi); background: rgba(219,84,114,.14); }
   .chat-soul-drawer {
     display: none; flex-direction: column; gap: 8px;
@@ -513,9 +521,12 @@ pub fn web_index_html() -> str {
     <!-- Chat View -->
     <section class="view chat-view" id="view-chat">
       <div class="chat-head">
-        <div>
-          <strong id="chat-model-name" style="color:var(--accent)">Pick a model</strong>
-          <span id="chat-model-origin" style="color:var(--muted);font-size:13px;margin-left:8px;"></span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
+          <div>
+            <strong id="chat-model-name" style="color:var(--accent)">Pick a model</strong>
+            <span id="chat-model-origin" style="color:var(--muted);font-size:13px;margin-left:8px;"></span>
+          </div>
+          <input id="chat-title-input" class="chat-title-input" type="text" maxlength="80" placeholder="Name this chat..." title="Name or rename this chat session" />
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <label for="chat-persona-select" style="font-size:12px;color:var(--muted);">Style:</label>
@@ -681,6 +692,19 @@ pub fn web_index_html() -> str {
   </div>
 </div>
 
+<!-- Rename Chat Modal -->
+<div class="modal-backdrop" id="rename-modal" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+  <div class="modal-card">
+    <h3 class="modal-title" id="rename-title">Rename Chat</h3>
+    <p class="modal-body">Give this conversation a memorable name for easy lookup in Saved Chats and Personality.</p>
+    <input class="search-input" id="rename-input" type="text" maxlength="80" placeholder="Enter chat name..." />
+    <div class="modal-actions">
+      <button class="btn" id="btn-rename-cancel" type="button">Cancel</button>
+      <button class="btn primary" id="btn-rename-save" type="button">Save Name</button>
+    </div>
+  </div>
+</div>
+
 <!-- Hardware & Setup Onboarding Modal -->
 <div class="modal-backdrop" id="setup-modal" role="dialog" aria-modal="true" aria-labelledby="setup-title">
   <div class="modal-card setup-card">
@@ -721,6 +745,7 @@ const state = {
   selectedId: null,
   chatModelId: null,
   chatSessionId: '',
+  chatTitle: '',
   chatPersona: '',
   chatSoulOpen: false,
   chatSoulOverride: false,
@@ -1140,8 +1165,10 @@ function renderDetail() {
     state.busyChat = false;
     state.chatModelId = m.id;
     state.chatSessionId = '';
+    state.chatTitle = '';
     state.chatPersona = modelDefaultPreset(m.id);
     state.chatMessages = [];
+    syncChatTitleInput();
     syncChatPersonaSelect();
     loadChatSoul(true);
     $('#chat-status').textContent = '';
@@ -1202,8 +1229,10 @@ async function installModel(m) {
       try { await loadState(); } catch (_) {}
       state.chatModelId = m.id;
       state.chatSessionId = '';
+      state.chatTitle = '';
       state.chatPersona = modelDefaultPreset(m.id);
       state.chatMessages = [];
+      syncChatTitleInput();
       syncChatPersonaSelect();
       loadChatSoul(true);
       $('#chat-status').textContent = `${m.name} is installed and ready!`;
@@ -1492,7 +1521,8 @@ async function sendChat() {
         messages: state.chatMessages,
         persona: state.chatPersona || modelDefaultPreset(state.chatModelId),
         soul_override: !!state.chatSoulOverride,
-        soul_md: state.chatSoulMd || ''
+        soul_md: state.chatSoulMd || '',
+        title: state.chatTitle || ''
       })
     });
     const out = await res.json();
@@ -1510,6 +1540,10 @@ async function sendChat() {
       return;
     }
     state.chatSessionId = out.session_id || state.chatSessionId;
+    if (out.title) {
+      state.chatTitle = out.title;
+      syncChatTitleInput();
+    }
     state.chatMessages.push({ role: 'assistant', content: out.reply || 'No reply received.' });
     $('#chat-status').textContent = out.saved_ok ? 'Saved.' : 'Could not save chat.';
     state.busyChat = false;
@@ -1557,15 +1591,79 @@ $('#btn-new-chat').addEventListener('click', () => {
   state.chatGen++;
   state.busyChat = false;
   state.chatSessionId = '';
+  state.chatTitle = '';
   state.chatPersona = modelDefaultPreset(state.chatModelId);
   state.chatMessages = [];
+  syncChatTitleInput();
   syncChatPersonaSelect();
   loadChatSoul(true);
-  $('#chat-status').textContent = 'New chat started — pick a style or edit SOUL.md anytime!';
+  $('#chat-status').textContent = 'New chat started — name it, pick a style, or edit SOUL.md anytime!';
   setDaphne('idle', '');
   renderChat();
 });
 $('#btn-chat-history').addEventListener('click', () => switchTab('history'));
+
+function syncChatTitleInput() {
+  const inp = $('#chat-title-input');
+  if (inp && document.activeElement !== inp) {
+    inp.value = state.chatTitle || '';
+  }
+}
+
+async function renameChatSession(id, newTitle, fromChatHeader) {
+  const clean = String(newTitle || '').trim();
+  if (!id || !clean) return false;
+  try {
+    const res = await fetch('/api/sessions/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, title: clean })
+    });
+    const out = await res.json();
+    if (res.ok && out.ok) {
+      if (out.sessions && state.data) state.data.sessions = out.sessions;
+      if (state.chatSessionId === id) {
+        state.chatTitle = out.title || clean;
+        syncChatTitleInput();
+      }
+      renderHistory();
+      renderPersonaScopeSelectors();
+      if (fromChatHeader && $('#chat-status')) {
+        $('#chat-status').textContent = `Renamed chat to "${out.title || clean}"`;
+      }
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+if ($('#chat-title-input')) {
+  $('#chat-title-input').addEventListener('input', (e) => {
+    state.chatTitle = e.target.value;
+  });
+  $('#chat-title-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.target.blur();
+    }
+  });
+  $('#chat-title-input').addEventListener('blur', async (e) => {
+    const val = e.target.value.trim();
+    if (!state.chatSessionId) {
+      state.chatTitle = val;
+      e.target.value = val;
+      return;
+    }
+    const curSess = (state.data?.sessions || []).find(s => s.id === state.chatSessionId);
+    if (!val) {
+      state.chatTitle = curSess ? curSess.title : '';
+      e.target.value = state.chatTitle;
+      return;
+    }
+    if (curSess && curSess.title === val) return;
+    await renameChatSession(state.chatSessionId, val, true);
+  });
+}
 
 function updateChatSoulUi() {
   const btn = $('#btn-chat-soul');
@@ -1731,8 +1829,9 @@ function renderHistory() {
         <div class="card-title">${esc(s.title)}</div>
         <div class="card-meta">Model: ${esc(s.model_id)} · Style: ${esc(pName)} · ${s.messages.length} messages</div>
       </div>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn primary" data-resume="${esc(s.id)}">Resume</button>
+        <button class="btn" data-rename="${esc(s.id)}">Rename</button>
         <button class="btn danger" data-del="${esc(s.id)}">Delete</button>
       </div>
     </div>
@@ -1744,14 +1843,21 @@ function renderHistory() {
     state.chatGen++;
     state.busyChat = false;
     state.chatSessionId = s.id;
+    state.chatTitle = s.title || '';
     state.chatModelId = s.model_id;
     state.chatPersona = s.persona || modelDefaultPreset(s.model_id);
     state.chatMessages = s.messages.map(m => ({ role: m.role, content: m.content }));
+    syncChatTitleInput();
     syncChatPersonaSelect();
     loadChatSoul(true);
     $('#chat-status').textContent = '';
     setDaphne('idle', '');
     switchTab('chat');
+  }));
+  $$('[data-rename]').forEach(b => b.addEventListener('click', () => {
+    const id = b.dataset.rename;
+    const sess = sessions.find(x => x.id === id);
+    openRenameModal(id, sess ? sess.title : '');
   }));
   $$('[data-del]').forEach(b => b.addEventListener('click', () => {
     const id = b.dataset.del;
@@ -1759,6 +1865,44 @@ function renderHistory() {
     openDeleteModal(id, sess ? sess.title : 'this chat');
   }));
 }
+
+let pendingRenameId = null;
+
+function openRenameModal(id, curTitle) {
+  pendingRenameId = id;
+  const inp = $('#rename-input');
+  if (inp) {
+    inp.value = curTitle || '';
+    $('#rename-modal').classList.add('open');
+    inp.focus();
+    inp.select();
+  }
+}
+
+function closeRenameModal() {
+  pendingRenameId = null;
+  $('#rename-modal')?.classList.remove('open');
+}
+
+async function submitRenameModal() {
+  const id = pendingRenameId;
+  const val = ($('#rename-input')?.value || '').trim();
+  if (!id || !val) return;
+  const btn = $('#btn-rename-save');
+  if (btn) btn.disabled = true;
+  await renameChatSession(id, val, false);
+  if (btn) btn.disabled = false;
+  closeRenameModal();
+}
+
+if ($('#btn-rename-cancel')) $('#btn-rename-cancel').addEventListener('click', closeRenameModal);
+if ($('#btn-rename-save')) $('#btn-rename-save').addEventListener('click', submitRenameModal);
+if ($('#rename-modal')) $('#rename-modal').addEventListener('click', (e) => {
+  if (e.target === $('#rename-modal')) closeRenameModal();
+});
+if ($('#rename-input')) $('#rename-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); submitRenameModal(); }
+});
 
 let pendingConfirm = null;
 
@@ -1796,6 +1940,7 @@ $('#confirm-modal').addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (pendingConfirm !== null) closeDeleteModal();
+    else if (pendingRenameId !== null) closeRenameModal();
     else if ($('#setup-modal')?.classList.contains('open')) closeSetupModal();
   }
 });

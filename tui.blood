@@ -26,7 +26,12 @@ pub enum WorkerJob {
         persona: str,
         soul_override: bool,
         soul_md: str,
+        title: str,
         history: std.Vec<ChatMessage>,
+    },
+    RenameSession {
+        session_id: str,
+        new_title: str,
     },
     LoadChatSoul {
         chat_gen: u64,
@@ -79,6 +84,14 @@ pub enum TuiMsg {
     CancelDeleteSession,
     ClearChat,
     CycleChatPersona,
+    ToggleChatTitle,
+    StartRenameHistory { index: u64 },
+    SessionRenamed {
+        ok: bool,
+        session_id: str,
+        title: str,
+        sessions: std.Vec<ChatSession>,
+    },
     ToggleChatSoul,
     ChatSoulTemplate,
     ChatSoulReset,
@@ -91,6 +104,7 @@ pub enum TuiMsg {
         ok: bool,
         text: str,
         session_id: str,
+        title: str,
         saved_ok: bool,
         saved_session: std.Option<ChatSession>,
     },
@@ -155,6 +169,8 @@ pub struct TuiState {
     // Chat
     chat_model_id: std.Option<str>,
     chat_session_id: str,
+    chat_title: str,
+    chat_title_editing: bool,
     chat_persona: str,
     chat_soul_editing: bool,
     chat_soul_override: bool,
@@ -177,6 +193,8 @@ pub struct TuiState {
     history_scroll_y: u32,
     confirm_delete_idx: std.Option<u64>,
     delete_session_id: std.Option<str>,
+    history_rename_id: std.Option<str>,
+    history_rename_buf: str,
     // HF Hub
     hf_query: str,
     hf_typing: bool,
@@ -1068,6 +1086,8 @@ fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
             s.active_chat_gen = s.active_chat_gen + 1u64
             s.chat_model_id = .Some(mid.clone())
             s.chat_session_id = ""
+            s.chat_title = ""
+            s.chat_title_editing = false
             s.chat_persona = eff
             s.chat_soul_editing = false
             s.chat_soul_override = false
@@ -1100,6 +1120,8 @@ fn resume_session_at(mut s: TuiState, index: u64) -> tui.Action {
         let model_def = tui_model_default_preset(s, sess.model_id)
         s.active_chat_gen = s.active_chat_gen + 1u64
         s.chat_session_id = sess.id.clone()
+        s.chat_title = sess.title.clone()
+        s.chat_title_editing = false
         s.chat_model_id = .Some(sess.model_id.clone())
         s.chat_persona = if !sess.persona.is_empty() && find_persona_preset(sess.persona).is_some() {
             sess.persona
@@ -1467,15 +1489,34 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
         }) { mut v =>
             v.row(tui.Box { gap: 2u8, align: tui.Align.Center }) { mut v =>
                 v.text(model_name, tui.TextOptions { foreground: t_accent(), bold: true })
-                if !model_origin.is_empty() {
+                if !s.chat_title.is_empty() {
+                    v.text("\"${s.chat_title}\"", tui.TextOptions { foreground: t_gold(), bold: true })
+                } else if !model_origin.is_empty() {
                     v.text(model_origin, tui.TextOptions { foreground: t_muted() })
                 }
             }
             v.row(tui.Box { gap: 1u8 }) { mut v =>
+                action_pill(mut v, "btn_chat_title", "Name (Ctrl+N)", s.chat_title_editing, TuiMsg.ToggleChatTitle)
                 action_pill(mut v, "btn_chat_style", "Style: $style_name (Ctrl+P)", false, TuiMsg.CycleChatPersona)
                 action_pill(mut v, "btn_chat_soul", if s.chat_soul_override { "SOUL.md * (Ctrl+O)" } else { "SOUL.md (Ctrl+O)" }, s.chat_soul_editing, TuiMsg.ToggleChatSoul)
                 action_pill(mut v, "btn_clear_chat", "New Chat", false, TuiMsg.ClearChat)
                 action_pill(mut v, "btn_back_browse", "Models (Esc)", true, TuiMsg.SwitchScreen { screen: TuiScreen.Browse })
+            }
+        }
+
+        if s.chat_title_editing {
+            v.row(tui.Box {
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Hug,
+                justify: tui.Justify.SpaceBetween,
+                align: tui.Align.Center,
+                background: t_surface_hi(),
+                border: tui.Border.Rounded,
+                border_color: t_accent(),
+                padding: tui.Insets { left: 2u8, right: 2u8, top: 0u8, bottom: 0u8 },
+            }) { mut v =>
+                v.text("Chat Name: ${s.chat_title}_", tui.TextOptions { foreground: t_text(), bold: true })
+                v.text("Enter: Save | Ctrl+U: Clear | Esc: Done", tui.TextOptions { foreground: t_muted() })
             }
         }
 
@@ -1624,7 +1665,7 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             height: tui.Sizing.Hug,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("Enter: Send | Ctrl+P: Style | Ctrl+O: SOUL.md | Ctrl+U: Clear | Arrows: Cursor | PgUp/PgDn/Wheel: Scroll | Esc: Back", tui.TextOptions { foreground: t_muted() })
+            v.text("Enter: Send | Ctrl+N: Name | Ctrl+P: Style | Ctrl+O: SOUL.md | Ctrl+U: Clear | PgUp/PgDn/Wheel: Scroll | Esc: Back", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -1714,6 +1755,22 @@ fn draw_history_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             }
         }
 
+        if s.history_rename_id.is_some() {
+            v.row(tui.Box {
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Hug,
+                justify: tui.Justify.SpaceBetween,
+                align: tui.Align.Center,
+                background: t_surface_hi(),
+                border: tui.Border.Rounded,
+                border_color: t_accent(),
+                padding: tui.Insets { left: 2u8, right: 2u8, top: 0u8, bottom: 0u8 },
+            }) { mut v =>
+                v.text("Rename Chat: ${s.history_rename_buf}_", tui.TextOptions { foreground: t_text(), bold: true })
+                v.text("Enter: Save | Ctrl+U: Clear | Esc: Cancel", tui.TextOptions { foreground: t_muted() })
+            }
+        }
+
         v.row(tui.Box {
             width: tui.Sizing.Fill,
             height: tui.Sizing.Hug,
@@ -1721,10 +1778,11 @@ fn draw_history_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             align: tui.Align.Center,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("j/k: Move | PgUp/PgDn/Wheel: Scroll | Enter: Resume | d: Delete | Esc: Models", tui.TextOptions { foreground: t_muted() })
+            v.text("j/k: Move | PgUp/PgDn/Wheel: Scroll | Enter: Resume | r: Rename | d: Delete | Esc: Models", tui.TextOptions { foreground: t_muted() })
             if count > 0u64 {
                 v.row(tui.Box { gap: 1u8 }) { mut v =>
                     action_pill(mut v, "btn_resume", "Resume (Enter)", true, TuiMsg.ResumeSession { index: sel_i })
+                    action_pill(mut v, "btn_rename", "Rename (r)", false, TuiMsg.StartRenameHistory { index: sel_i })
                     action_pill(mut v, "btn_delete", "Delete (d)", false, TuiMsg.DeleteSession { index: sel_i })
                 }
             }
@@ -2271,6 +2329,7 @@ fn dispatch_chat_send(mut s: TuiState) -> tui.Action {
         persona: s.chat_persona.clone(),
         soul_override: s.chat_soul_override,
         soul_md: s.chat_soul_md.clone(),
+        title: s.chat_title.clone(),
         history: clone_chat_history(s.chat_history),
     })
     tui.Action.Redraw
@@ -2297,6 +2356,8 @@ fn switch_to_screen(mut s: TuiState, target: TuiScreen) -> tui.Action {
     s.wiki_typing = false
     s.confirm_delete_idx = .None
     s.confirm_delete_model_id = .None
+    s.chat_title_editing = false
+    s.history_rename_id = .None
     s.status_msg = ""
     if target == TuiScreen.Chat && s.chat_model_id.is_none() {
         return open_chat_for_selected(mut s)
@@ -2487,6 +2548,8 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             }
             s.active_chat_gen = s.active_chat_gen + 1u64
             s.chat_session_id = ""
+            s.chat_title = ""
+            s.chat_title_editing = false
             s.chat_persona = next_p
             s.chat_soul_editing = false
             s.chat_soul_override = false
@@ -2508,6 +2571,47 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             s.chat_persona = next_persona_id(s.chat_persona)
             let name = persona_display_name(s.chat_persona)
             s.status_msg = "This chat style: $name"
+            tui.Action.Redraw
+        },
+        TuiMsg.ToggleChatTitle => {
+            if s.chat_title_editing {
+                s.chat_title_editing = false
+                let clean = sanitize_custom_title(s.chat_title)
+                s.chat_title = clean.clone()
+                if !s.chat_session_id.is_empty() && !clean.is_empty() {
+                    s.pending_jobs.push(WorkerJob.RenameSession {
+                        session_id: s.chat_session_id.clone(),
+                        new_title: clean,
+                    })
+                    s.status_msg = "Renaming chat..."
+                } else if !clean.is_empty() {
+                    s.status_msg = "Chat name set to \"$clean\"."
+                } else {
+                    s.status_msg = ""
+                }
+            } else {
+                s.chat_soul_editing = false
+                s.chat_title_editing = true
+                s.status_msg = "Type a name for this chat (Enter to save, Esc to done)."
+            }
+            tui.Action.Redraw
+        },
+        TuiMsg.StartRenameHistory { index } => {
+            if index < s.saved_sessions.len() {
+                s.history_rename_id = .Some(s.saved_sessions[index].id.clone())
+                s.history_rename_buf = s.saved_sessions[index].title.clone()
+                s.status_msg = "Type a new name and press Enter to save."
+                tui.Action.Redraw
+            } else {
+                tui.Action.None
+            }
+        },
+        TuiMsg.SessionRenamed { ok, session_id, title, sessions } => {
+            s.saved_sessions = sessions
+            if ok && s.chat_session_id == session_id {
+                s.chat_title = title.clone()
+            }
+            s.status_msg = if ok { "Renamed chat to \"$title\"." } else { "Could not rename chat." }
             tui.Action.Redraw
         },
         TuiMsg.ToggleChatSoul => {
@@ -2587,7 +2691,7 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             tui.Action.Redraw
         },
         TuiMsg.SendChat => dispatch_chat_send(mut s),
-        TuiMsg.ChatReply { chat_gen, ok, text, session_id, saved_ok, saved_session } => {
+        TuiMsg.ChatReply { chat_gen, ok, text, session_id, title, saved_ok, saved_session } => {
             if saved_session is .Some(sess) {
                 upsert_saved_session(mut s.saved_sessions, move sess)
             }
@@ -2596,6 +2700,9 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                 if ok {
                     if !session_id.is_empty() {
                         s.chat_session_id = session_id
+                    }
+                    if !title.is_empty() {
+                        s.chat_title = title
                     }
                     s.chat_history.push(ChatMessage { role: "assistant", content: text })
                     s.chat_scroll_y = estimate_chat_max_scroll(s.chat_history, false, s.term_cols, s.term_rows)
@@ -2874,6 +2981,11 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             }
             let pasted = std.text.from_utf8_lossy(buf.view_of())
             if s.screen == TuiScreen.Chat {
+                if s.chat_title_editing {
+                    let clean = sanitize_paste_text(pasted, false)
+                    s.chat_title = "${s.chat_title}$clean"
+                    return tui.Action.Redraw
+                }
                 if s.chat_soul_editing {
                     let clean = sanitize_paste_text(pasted, true)
                     s.chat_soul_md = "${s.chat_soul_md}$clean"
@@ -2884,6 +2996,11 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                 let (next, pos) = insert_str_at_cursor(s.chat_input, s.chat_cursor, clean)
                 s.chat_input = next
                 s.chat_cursor = pos
+                return tui.Action.Redraw
+            }
+            if s.screen == TuiScreen.History && s.history_rename_id.is_some() {
+                let clean = sanitize_paste_text(pasted, false)
+                s.history_rename_buf = "${s.history_rename_buf}$clean"
                 return tui.Action.Redraw
             }
             if s.screen == TuiScreen.Personality && s.editing_soul {
@@ -2940,6 +3057,28 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
 
             // --- Chat Screen ---
             if s.screen == TuiScreen.Chat {
+                // Ctrl+N toggles inline Chat Name editor
+                if (mods & terminal.MOD_CTRL) != 0u8 && (code == 110u32 || code == 78u32) {
+                    return on_msg(mut s, TuiMsg.ToggleChatTitle)
+                }
+                if s.chat_title_editing {
+                    if is_ctrl_u {
+                        s.chat_title = ""
+                        return tui.Action.Redraw
+                    }
+                    if is_enter_key(code) || code == terminal.KEY_ESCAPE {
+                        return on_msg(mut s, TuiMsg.ToggleChatTitle)
+                    }
+                    if code == terminal.KEY_BACKSPACE {
+                        s.chat_title = drop_last_char(s.chat_title)
+                        return tui.Action.Redraw
+                    }
+                    if is_printable_key(mods, code) {
+                        s.chat_title = append_unicode_char(s.chat_title, code)
+                        return tui.Action.Redraw
+                    }
+                    return tui.Action.None
+                }
                 // Ctrl+O toggles inline Chat SOUL.md editor
                 if (mods & terminal.MOD_CTRL) != 0u8 && (code == 111u32 || code == 79u32) {
                     return on_msg(mut s, TuiMsg.ToggleChatSoul)
@@ -3051,6 +3190,44 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
 
             // --- History Screen ---
             if s.screen == TuiScreen.History {
+                let pending_ren: std.Option<str> = match s.history_rename_id {
+                    .Some(rid) => .Some(rid.clone()),
+                    .None => .None,
+                }
+                if pending_ren is .Some(rid) {
+                    if is_ctrl_u {
+                        s.history_rename_buf = ""
+                        return tui.Action.Redraw
+                    }
+                    if code == terminal.KEY_ESCAPE {
+                        s.history_rename_id = .None
+                        s.status_msg = ""
+                        return tui.Action.Redraw
+                    }
+                    if is_enter_key(code) {
+                        let clean = sanitize_custom_title(s.history_rename_buf)
+                        s.history_rename_id = .None
+                        if !clean.is_empty() {
+                            s.pending_jobs.push(WorkerJob.RenameSession {
+                                session_id: rid,
+                                new_title: clean,
+                            })
+                            s.status_msg = "Renaming chat..."
+                        } else {
+                            s.status_msg = "Chat name cannot be empty."
+                        }
+                        return tui.Action.Redraw
+                    }
+                    if code == terminal.KEY_BACKSPACE {
+                        s.history_rename_buf = drop_last_char(s.history_rename_buf)
+                        return tui.Action.Redraw
+                    }
+                    if is_printable_key(mods, code) {
+                        s.history_rename_buf = append_unicode_char(s.history_rename_buf, code)
+                        return tui.Action.Redraw
+                    }
+                    return tui.Action.None
+                }
                 if has_blocking_mods(mods) { return tui.Action.None }
                 let count = s.saved_sessions.len()
                 if s.confirm_delete_idx is .Some(cidx) {
@@ -3096,6 +3273,9 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
                     return tui.Action.Redraw
                 }
                 if is_enter_key(code) { return resume_session_at(mut s, s.history_idx) }
+                if code == 114u32 || code == 82u32 { // r
+                    return on_msg(mut s, TuiMsg.StartRenameHistory { index: s.history_idx })
+                }
                 if code == 100u32 || code == 68u32 { // d
                     if s.history_idx < count {
                         s.confirm_delete_idx = .Some(s.history_idx)
@@ -3645,6 +3825,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
     let show_setup_check = needs_setup_attention(build_readiness_checks(hw, bs))
     let chat_model_id: std.Option<str> = .None
     let chat_session_id = ""
+    let chat_title = ""
     let chat_persona = default_persona.clone()
     let chat_soul_override = false
     let chat_soul_md = ""
@@ -3708,6 +3889,8 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             install_hf_quant: "",
             chat_model_id: chat_model_id.clone(),
             chat_session_id: chat_session_id.clone(),
+            chat_title: chat_title.clone(),
+            chat_title_editing: false,
             chat_persona: chat_persona.clone(),
             chat_soul_editing: false,
             chat_soul_override,
@@ -3728,6 +3911,8 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             history_scroll_y,
             confirm_delete_idx: .None,
             delete_session_id: .None,
+            history_rename_id: .None,
+            history_rename_buf: "",
             hf_query: hf_query.clone(),
             hf_typing: false,
             hf_loading: false,
@@ -3767,7 +3952,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                 loop {
                     let job = try { req_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
                     match move job {
-                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, soul_override, soul_md: job_soul_override, history } => {
+                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, soul_override, soul_md: job_soul_override, title: job_title, history } => {
                             let eff_persona = match find_persona_preset(persona) {
                                 .Some(p) => p.id,
                                 .None => load_effective_chat_persona(pdir, dir, model_id, session_id),
@@ -3791,6 +3976,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                     ok: false,
                                     text: reply,
                                     session_id,
+                                    title: "",
                                     saved_ok: false,
                                     saved_session: .None,
                                 })
@@ -3806,10 +3992,21 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             }
                             let full = clone_chat_history(history)
                             full.push(ChatMessage { role: "assistant", content: reply.clone() })
+                            let req_title = sanitize_custom_title(job_title)
+                            let eff_title = if !req_title.is_empty() {
+                                req_title
+                            } else if is_safe_session_id(sid) {
+                                match find_session_by_id(dir, sid) {
+                                    .Some(prev) => if !prev.title.trim().is_empty() { prev.title } else { make_session_title(full, model_id) },
+                                    .None => make_session_title(full, model_id),
+                                }
+                            } else {
+                                make_session_title(full, model_id)
+                            }
                             let sess = ChatSession {
                                 id: sid.clone(),
                                 model_id: model_id.clone(),
-                                title: make_session_title(full, model_id),
+                                title: eff_title.clone(),
                                 updated_at: ts,
                                 messages: full,
                                 persona: eff_persona,
@@ -3825,8 +4022,20 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                 ok: true,
                                 text: reply,
                                 session_id: sid,
+                                title: eff_title,
                                 saved_ok,
                                 saved_session: saved_opt,
+                            })
+                            let _ = waker.wake()
+                        },
+                        WorkerJob.RenameSession { session_id, new_title } => {
+                            let clean = sanitize_custom_title(new_title)
+                            let ok = rename_session(dir, session_id, clean)
+                            let _ = reply_sink.send(TuiMsg.SessionRenamed {
+                                ok,
+                                session_id,
+                                title: clean,
+                                sessions: load_sessions(dir),
                             })
                             let _ = waker.wake()
                         },
@@ -4006,6 +4215,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         show_setup_check = state.show_setup_check
         chat_model_id = state.chat_model_id
         chat_session_id = state.chat_session_id
+        chat_title = state.chat_title
         chat_persona = state.chat_persona
         chat_soul_override = state.chat_soul_override
         chat_soul_md = state.chat_soul_md
@@ -4191,6 +4401,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             }
                             chat_model_id = .Some(m.id.clone())
                             chat_session_id = ""
+                            chat_title = ""
                             chat_persona = load_effective_model_persona(pdir, m.id)
                             chat_soul_override = false
                             chat_soul_md = load_effective_model_soul(pdir, m.id)
