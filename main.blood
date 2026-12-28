@@ -30,9 +30,35 @@ fn print_hardware_summary(hw: HardwareProfile, bs: BackendStatus) needs { std.sy
         let total_s = format_disk_space(hw.disk_total_mb)
         say("  Drive     : $free_s free of $total_s")
     }
-    let ol = if bs.ollama_installed { "ready" } else { "not found" }
+    let ol = if bs.ollama_installed {
+        let gpu_lbl = ollama_gpu_backend_label(bs.ollama_gpu)
+        if !gpu_lbl.is_empty() {
+            "ready ($gpu_lbl)"
+        } else if hw.vram_mb > 0u64 && !hw.unified_memory {
+            "CPU-only! Install ${recommended_ollama_gpu_pkg(hw.gpu_vendor)}"
+        } else {
+            "ready"
+        }
+    } else {
+        "not found"
+    }
     let lm = if bs.lmstudio_installed { "ready" } else { "not found" }
     say("  Installers: Ollama [$ol] | LM Studio [$lm]")
+    let checks = build_readiness_checks(hw, bs)
+    if needs_setup_attention(checks) {
+        say("")
+        say("System Readiness Check (action recommended for best speed):")
+        for c in checks {
+            let tag = if c.status == "ok" { "OK" } else if c.status == "warn" { "NOTE" } else { "MISSING" }
+            say("  [$tag] ${c.title}: ${c.detail}")
+        }
+        let fix = combined_setup_command(hw, bs)
+        if !fix.is_empty() {
+            say("")
+            say("  Run this command to install everything needed:")
+            say("    $fix")
+        }
+    }
     say("")
 }
 
@@ -48,7 +74,7 @@ fn print_rec_row(r: Recommendation) needs { std.sys.Stdio } {
     say("")
 }
 
-fn cmd_scan() needs { std.sys.Stdio, std.sys.Process, HardwareProbe } {
+fn cmd_scan() needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, HardwareProbe } {
     print_banner()
     let hw = HardwareProbe.probe()
     let bs = detect_backends()
@@ -178,7 +204,7 @@ fn cmd_info(id: str) -> u8 needs { std.sys.Stdio, HardwareProbe } {
     }
 }
 
-fn cmd_install(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, HardwareProbe } {
+fn cmd_install(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs, HardwareProbe } {
     let id_opt: std.Option<str> = .None
     let chosen: std.Option<Backend> = .None
     let dry_run = false
@@ -283,7 +309,7 @@ fn cmd_install(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process,
     }
 }
 
-fn cmd_run(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock } {
+fn cmd_run(args: std.Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let id_opt: std.Option<str> = .None
     let chosen: std.Option<Backend> = .None
     let i: u64 = 1u64

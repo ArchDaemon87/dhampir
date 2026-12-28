@@ -68,7 +68,9 @@ Full feature parity in the terminal with mouse wheel, click targets, bracketed p
 
 Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) share the exact same local data directory (`$XDG_DATA_HOME/dhampir/`), saved chats, personality hierarchy, and hardware engine.
 
-### 1. Hardware-Aware Model Discovery & Management
+### 1. Hardware-Aware Onboarding, Model Discovery & Management
+- **First-launch Hardware & Readiness Check:** On startup, Dhampir scans your CPU, RAM, GPU VRAM, drive space, and installed packages — flagging missing runtimes or CPU-only Ollama installs on discrete GPUs with a single copy-pasteable `sudo pacman -S ...` fix command and live **Re-check Setup** button.
+- **Automatic GPU acceleration wiring:** Automatically detects `ROCm`, `CUDA`, and `Vulkan` Ollama backends, shows the active accelerator in the header, and exports `HSA_OVERRIDE_GFX_VERSION=10.3.0` on AMD RDNA 2 (`gfx1031`/`gfx1032`) or `OLLAMA_VULKAN=1` for `ollama-vulkan` when starting `ollama serve`.
 - **Automatic hardware & storage scan:** Detects CPU cores, system RAM, NVIDIA (`nvidia-smi`), AMD ROCm (`rocm-smi`), Linux sysfs DRM VRAM, unified memory architectures, and available drive space (`df -Pk`).
 - **Honest fit tiers in plain English:** Every model is rated `GREAT FIT`, `GOOD FIT`, `TIGHT FIT`, or `TOO LARGE` with a clear explanation of whether it runs **Full GPU**, **GPU + CPU split**, or **CPU only**.
 - **Full transparency:** Curated catalog across **Coding**, **Research**, **Companion**, **Math**, and **General** showing creator, **country of origin**, Hugging Face source URL, strengths, tradeoffs, and exact CLI commands.
@@ -141,6 +143,7 @@ Dhampir was built to put the **[Blood](https://github.com/anomalyco/blood)** pro
 | `0`–`5` | Filter Models by category (`All`, `Coding`, `Research`, `Companion`, `Math`, `General`) |
 | `/` | Search models, HF Hub, link checker, or Wiki decoder |
 | `Enter` | Install & chat, resume saved chat, inspect link, apply style, or send message |
+| `s` | Open Hardware & Readiness Check (Models) |
 | `x` | Delete selected installed model (Models) or clear `SOUL.md` (Personality) |
 | `d` | Delete selected saved chat with confirmation (History) |
 | `m` / `c` / `r` | Cycle Target Model, cycle Saved Chat, or Reset override to default (Personality) |

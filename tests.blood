@@ -745,3 +745,64 @@ test "per-model and per-chat personality hierarchy and overrides" {
         assert load_effective_chat_soul(data_dir, mid_a, sid_1) == "Global soul"
     }
 }
+
+test "ollama gpu backend detection" {
+    assert ollama_gpu_backend_label(OllamaGpuBackend.Rocm) == "ROCm"
+    assert ollama_gpu_backend_label(OllamaGpuBackend.Cuda) == "CUDA"
+    assert ollama_gpu_backend_label(OllamaGpuBackend.Vulkan) == "Vulkan"
+    assert ollama_gpu_backend_label(OllamaGpuBackend.None) == ""
+    assert recommended_ollama_gpu_pkg(GpuVendor.Amd) == "ollama-rocm"
+    assert recommended_ollama_gpu_pkg(GpuVendor.Nvidia) == "ollama-cuda"
+    assert recommended_ollama_gpu_pkg(GpuVendor.Intel) == "ollama-vulkan"
+
+    provide { std.sys.MemFs } {
+        let cpu_dir = "/mem/ol_cpu"
+        let rocm_dir = "/mem/ol_rocm"
+        let vk_dir = "/mem/ol_vk"
+        let cuda_dir = "/mem/ol_cuda"
+        try {
+            std.sys.Fs.make_dir_all(cpu_dir)?
+            std.sys.Fs.write_atomic("$cpu_dir/libggml-cpu-zen4.so", "")?
+            std.sys.Fs.make_dir_all("$rocm_dir/rocm")?
+            std.sys.Fs.make_dir_all(vk_dir)?
+            std.sys.Fs.write_atomic("$vk_dir/libggml-vulkan.so", "")?
+            std.sys.Fs.make_dir_all("$cuda_dir/cuda_v12")?
+        } catch {
+            std.sys.IoError { .. } => assert false,
+        }
+        assert detect_ollama_gpu_backend_in(cpu_dir) == OllamaGpuBackend.None
+        assert detect_ollama_gpu_backend_in(rocm_dir) == OllamaGpuBackend.Rocm
+        assert detect_ollama_gpu_backend_in(vk_dir) == OllamaGpuBackend.Vulkan
+        assert detect_ollama_gpu_backend_in(cuda_dir) == OllamaGpuBackend.Cuda
+    }
+}
+
+test "onboarding hardware readiness checks and combined setup command" {
+    let amd_hw = HardwareProfile {
+        ram_mb: 32768u64,
+        vram_mb: 12288u64,
+        gpu_name: "AMD Radeon RX 6700 XT",
+        gpu_vendor: GpuVendor.Amd,
+        cpu_cores: 24u64,
+        unified_memory: false,
+        disk_free_mb: 200000u64,
+        disk_total_mb: 1000000u64,
+    }
+    // 1. CPU-only Ollama on AMD GPU -> flags missing GPU acceleration and recommends ollama-rocm + restart
+    let cpu_ol = BackendStatus { ollama_installed: true, lmstudio_installed: false, ollama_gpu: OllamaGpuBackend.None, curl_installed: true }
+    let c1 = build_readiness_checks(amd_hw, cpu_ol)
+    assert needs_setup_attention(c1)
+    assert combined_setup_command(amd_hw, cpu_ol) == "sudo pacman -S ollama-rocm && pkill -x ollama"
+
+    // 2. Missing Ollama + curl on AMD GPU -> combines all packages into one pacman command
+    let empty_bs = BackendStatus { ollama_installed: false, lmstudio_installed: false, ollama_gpu: OllamaGpuBackend.None, curl_installed: false }
+    let c2 = build_readiness_checks(amd_hw, empty_bs)
+    assert needs_setup_attention(c2)
+    assert combined_setup_command(amd_hw, empty_bs) == "sudo pacman -S ollama ollama-rocm curl"
+
+    // 3. Ollama + ROCm + curl installed -> all green, no setup needed
+    let ready_bs = BackendStatus { ollama_installed: true, lmstudio_installed: false, ollama_gpu: OllamaGpuBackend.Rocm, curl_installed: true }
+    let c3 = build_readiness_checks(amd_hw, ready_bs)
+    assert !needs_setup_attention(c3)
+    assert combined_setup_command(amd_hw, ready_bs) == ""
+}

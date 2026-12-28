@@ -56,6 +56,8 @@ pub enum TuiMsg {
     SetCategory { cat: std.Option<Category> },
     SelectIndex { index: u64 },
     Rescan,
+    ToggleSetupCheck,
+    DismissSetupCheck,
     RequestInstall,
     RequestChat,
     RequestDeleteModel,
@@ -127,6 +129,7 @@ pub struct TuiState {
     selected_idx: u64,
     browse_detail_scroll_y: u32,
     status_msg: str,
+    show_setup_check: bool,
     rescan_requested: bool,
     install_model_id: std.Option<str>,
     confirm_delete_model_id: std.Option<str>,
@@ -755,10 +758,18 @@ fn draw_top_bar(s: TuiState, mut v: tui.View<TuiMsg>) {
     } else {
         "CPU only"
     }
+    let ol_gpu_lbl = ollama_gpu_backend_label(s.backends.ollama_gpu)
+    let ol_short = if !ol_gpu_lbl.is_empty() {
+        "Ollama ($ol_gpu_lbl)"
+    } else if s.hw.vram_mb > 0u64 && !s.hw.unified_memory {
+        "Ollama (CPU-only!)"
+    } else {
+        "Ollama"
+    }
     let backend_txt = if s.backends.ollama_installed && s.backends.lmstudio_installed {
-        if s.term_cols < 130u16 { "Ol+LMS" } else { "Ollama & LM Studio" }
+        if s.term_cols < 130u16 { "Ol+LMS" } else { "$ol_short & LM Studio" }
     } else if s.backends.ollama_installed {
-        if s.term_cols < 130u16 { "Ollama" } else { "Ollama ready" }
+        if s.term_cols < 130u16 { "Ollama" } else { "$ol_short ready" }
     } else if s.backends.lmstudio_installed {
         if s.term_cols < 130u16 { "LMS" } else { "LM Studio ready" }
     } else {
@@ -1153,6 +1164,43 @@ fn draw_browse_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
 
         draw_status_banner(s, mut v)
 
+        if s.show_setup_check {
+            let checks = build_readiness_checks(s.hw, s.backends)
+            let fix_cmd = combined_setup_command(s.hw, s.backends)
+            let needs_any = needs_setup_attention(checks)
+            v.col(tui.Box {
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Hug,
+                background: t_surface_hi(),
+                border: tui.Border.Rounded,
+                border_color: if needs_any { tui.Color.rgb(245u8, 194u8, 86u8) } else { t_green() },
+                padding: tui.Insets { left: 2u8, right: 2u8, top: 1u8, bottom: 1u8 },
+                gap: 0u8,
+            }) { mut v =>
+                v.text(if needs_any { "HARDWARE & READINESS CHECK — SETUP RECOMMENDED" } else { "HARDWARE & READINESS CHECK — ALL READY!" }, tui.TextOptions {
+                    foreground: if needs_any { tui.Color.rgb(245u8, 194u8, 86u8) } else { t_green() },
+                    bold: true,
+                })
+                for c in checks {
+                    let (badge, col) = if c.status == "ok" {
+                        ("[OK]", t_green())
+                    } else if c.status == "warn" {
+                        ("[NOTE]", tui.Color.rgb(245u8, 194u8, 86u8))
+                    } else {
+                        ("[MISSING]", t_accent())
+                    }
+                    v.text("  $badge ${c.title} — ${c.detail}", tui.TextOptions { foreground: col, wrap: true })
+                }
+                if !fix_cmd.is_empty() {
+                    v.text("  Run in terminal: $fix_cmd", tui.TextOptions { foreground: t_text(), bold: true, wrap: true })
+                }
+                v.row(tui.Box { gap: 1u8 }) { mut v =>
+                    action_pill(mut v, "btn_setup_rescan", "Re-check (r)", false, TuiMsg.Rescan)
+                    action_pill(mut v, "btn_setup_ok", if needs_any { "Skip for Now (Enter/Esc)" } else { "Continue (Enter/Esc)" }, true, TuiMsg.DismissSetupCheck)
+                }
+            }
+        }
+
         if s.confirm_delete_model_id is .Some(dmid) {
             let dname = match find_model(dmid) {
                 .Some(dm) => dm.name,
@@ -1182,7 +1230,7 @@ fn draw_browse_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             height: tui.Sizing.Hug,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("j/k: Move | 0-5: Cat | /: Search | Enter: Action | x: Delete | c: Chat | h: History | f: HF | w: Check | p: Style | ?: Wiki | q: Quit", tui.TextOptions { foreground: t_muted() })
+            v.text("j/k: Move | 0-5: Cat | /: Search | Enter: Action | x: Delete | s: Setup | c: Chat | h: History | f: HF | w: Check | p: Style | ?: Wiki | q: Quit", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -2083,6 +2131,14 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             s.rescan_requested = true
             tui.Action.Quit
         },
+        TuiMsg.ToggleSetupCheck => {
+            s.show_setup_check = !s.show_setup_check
+            tui.Action.Redraw
+        },
+        TuiMsg.DismissSetupCheck => {
+            s.show_setup_check = false
+            tui.Action.Redraw
+        },
         TuiMsg.RequestInstall => {
             if preferred_backend(s.backends).is_none() {
                 s.status_msg = "Install Ollama or LM Studio first, then press r to rescan."
@@ -2902,6 +2958,15 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             }
 
             if has_blocking_mods(mods) { return tui.Action.None }
+            if s.show_setup_check {
+                if code == 114u32 || code == 82u32 { s.rescan_requested = true; return tui.Action.Quit }
+                if is_enter_key(code) || code == terminal.KEY_ESCAPE || code == 115u32 || code == 83u32 {
+                    s.show_setup_check = false
+                    return tui.Action.Redraw
+                }
+                if code == 113u32 || code == 81u32 { return tui.Action.Quit }
+                return tui.Action.None
+            }
             let pending_del_model: std.Option<str> = match s.confirm_delete_model_id {
                 .Some(dmid) => .Some(dmid.clone()),
                 .None => .None,
@@ -2950,6 +3015,7 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             }
             if code == 47u32 { s.searching = true; s.status_msg = "Type to filter (Ctrl+U clears), Enter/Esc when done."; return tui.Action.Redraw }
             if code == 114u32 || code == 82u32 { s.rescan_requested = true; return tui.Action.Quit }
+            if code == 115u32 || code == 83u32 { s.show_setup_check = true; return tui.Action.Redraw }
             if code == 104u32 || code == 72u32 { return switch_to_screen(mut s, TuiScreen.History) }
             if code == 102u32 || code == 70u32 { return switch_to_screen(mut s, TuiScreen.HfHub) }
             if code == 119u32 || code == 87u32 { return switch_to_screen(mut s, TuiScreen.CheckRun) }
@@ -3183,6 +3249,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
     let search = ""
     let selected_idx: u64 = 0u64
     let status_msg = ""
+    let show_setup_check = needs_setup_attention(build_readiness_checks(hw, bs))
     let chat_model_id: std.Option<str> = .None
     let chat_session_id = ""
     let chat_persona = default_persona.clone()
@@ -3228,6 +3295,8 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             backends: BackendStatus {
                 ollama_installed: bs.ollama_installed,
                 lmstudio_installed: bs.lmstudio_installed,
+                ollama_gpu: bs.ollama_gpu,
+                curl_installed: bs.curl_installed,
             },
             active_cat,
             search: search.clone(),
@@ -3235,6 +3304,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             selected_idx,
             browse_detail_scroll_y: 0u32,
             status_msg: status_msg.clone(),
+            show_setup_check,
             rescan_requested: false,
             install_model_id: .None,
             confirm_delete_model_id: .None,
@@ -3513,6 +3583,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         active_cat = state.active_cat
         search = state.search
         selected_idx = state.selected_idx
+        show_setup_check = state.show_setup_check
         chat_model_id = state.chat_model_id
         chat_session_id = state.chat_session_id
         chat_persona = state.chat_persona
@@ -3610,6 +3681,9 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             bs = detect_backends()
             installed_tags = detect_installed_models()
             model_personas = load_installed_model_personas(pdir, installed_tags, saved_sessions)
+            if show_setup_check {
+                show_setup_check = needs_setup_attention(build_readiness_checks(hw, bs))
+            }
             status_msg = "Hardware & installed models refreshed."
             continue
         }

@@ -5,16 +5,19 @@ pub struct WebHardware {
     ram_mb: u64,
     vram_mb: u64,
     gpu_name: str,
+    gpu_vendor: str,
     cpu_cores: u64,
     unified_memory: bool,
     disk_free_mb: u64,
     disk_total_mb: u64,
 }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 pub struct WebBackends {
     ollama_installed: bool,
     lmstudio_installed: bool,
+    ollama_gpu_backend: str,
+    recommended_gpu_pkg: str,
 }
 
 @derive(std.Json)
@@ -48,6 +51,9 @@ pub struct WebState {
     backends: WebBackends,
     models: std.Vec<WebModel>,
     sessions: std.Vec<ChatSession>,
+    readiness: std.Vec<ReadinessCheck>,
+    setup_command: str,
+    needs_setup: bool,
 }
 
 @derive(std.Json)
@@ -139,11 +145,15 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
         })
     }
     let sessions = load_sessions(chats_dir())
+    let readiness = build_readiness_checks(hw, bs)
+    let needs_setup = needs_setup_attention(readiness)
+    let setup_command = combined_setup_command(hw, bs)
     WebState {
         hardware: WebHardware {
             ram_mb: hw.ram_mb,
             vram_mb: hw.vram_mb,
             gpu_name: hw.gpu_name,
+            gpu_vendor: gpu_vendor_name(hw.gpu_vendor),
             cpu_cores: hw.cpu_cores,
             unified_memory: hw.unified_memory,
             disk_free_mb: hw.disk_free_mb,
@@ -152,9 +162,14 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
         backends: WebBackends {
             ollama_installed: bs.ollama_installed,
             lmstudio_installed: bs.lmstudio_installed,
+            ollama_gpu_backend: ollama_gpu_backend_label(bs.ollama_gpu),
+            recommended_gpu_pkg: recommended_ollama_gpu_pkg(hw.gpu_vendor),
         },
         models,
         sessions,
+        readiness,
+        setup_command,
+        needs_setup,
     }
 }
 

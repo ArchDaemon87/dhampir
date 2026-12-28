@@ -13,10 +13,47 @@ pub fn backend_name(b: Backend) -> str {
     }
 }
 
+@derive(Copy, std.Eq, std.Show)
+pub enum OllamaGpuBackend {
+    None,
+    Rocm,
+    Cuda,
+    Vulkan,
+}
+
+pub fn ollama_gpu_backend_label(g: OllamaGpuBackend) -> str {
+    match g {
+        OllamaGpuBackend.Rocm => "ROCm",
+        OllamaGpuBackend.Cuda => "CUDA",
+        OllamaGpuBackend.Vulkan => "Vulkan",
+        OllamaGpuBackend.None => "",
+    }
+}
+
+pub fn recommended_ollama_gpu_pkg(v: GpuVendor) -> str {
+    match v {
+        GpuVendor.Amd => "ollama-rocm",
+        GpuVendor.Nvidia => "ollama-cuda",
+        GpuVendor.Intel => "ollama-vulkan",
+        _ => "ollama-vulkan",
+    }
+}
+
 @derive(Copy)
 pub struct BackendStatus {
     ollama_installed: bool,
     lmstudio_installed: bool,
+    ollama_gpu: OllamaGpuBackend = OllamaGpuBackend.None,
+    curl_installed: bool = true,
+}
+
+@derive(std.Json, std.Eq)
+pub struct ReadinessCheck {
+    id: str,
+    title: str,
+    status: str,
+    detail: str,
+    fix_cmd: str,
 }
 
 pub fn preferred_backend(s: BackendStatus) -> std.Option<Backend> {
@@ -52,13 +89,235 @@ fn command_exists(program: str) -> bool needs { std.sys.Process } {
     out.status is std.sys.Exit.Code { code: 0u8 }
 }
 
-pub fn detect_backends() -> BackendStatus needs { std.sys.Process } {
+pub fn detect_ollama_gpu_backend_in(dir: str) -> OllamaGpuBackend needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return OllamaGpuBackend.None }
+    let has_rocm = false
+    let has_cuda = false
+    let has_vulkan = false
+    for e in entries {
+        let lo = to_ascii_lower(e.name)
+        if lo.starts_with("rocm") || lo.starts_with("libggml-hip") {
+            has_rocm = true
+        } else if lo.starts_with("cuda") || lo.starts_with("libggml-cuda") {
+            has_cuda = true
+        } else if lo.starts_with("vulkan") || lo.starts_with("libggml-vulkan") {
+            has_vulkan = true
+        }
+    }
+    if has_cuda {
+        OllamaGpuBackend.Cuda
+    } else if has_rocm {
+        OllamaGpuBackend.Rocm
+    } else if has_vulkan {
+        OllamaGpuBackend.Vulkan
+    } else {
+        OllamaGpuBackend.None
+    }
+}
+
+pub fn detect_ollama_gpu_backend() -> OllamaGpuBackend needs { std.sys.Fs } {
+    let b1 = detect_ollama_gpu_backend_in("/usr/lib/ollama")
+    if b1 != OllamaGpuBackend.None {
+        return b1
+    }
+    let b2 = detect_ollama_gpu_backend_in("/usr/local/lib/ollama")
+    if b2 != OllamaGpuBackend.None {
+        return b2
+    }
+    detect_ollama_gpu_backend_in("/opt/ollama/lib/ollama")
+}
+
+pub fn detect_backends() -> BackendStatus needs { std.sys.Process, std.sys.Fs } {
     let ollama = command_exists("ollama")
     let lms = command_exists("lms")
+    let has_curl = command_exists("curl")
+    let gpu = if ollama { detect_ollama_gpu_backend() } else { OllamaGpuBackend.None }
     BackendStatus {
         ollama_installed: ollama,
         lmstudio_installed: lms,
+        ollama_gpu: gpu,
+        curl_installed: has_curl,
     }
+}
+
+pub fn combined_setup_command(hw: HardwareProfile, bs: BackendStatus) -> str {
+    let pkgs = std.Vec.new<str>()
+    let need_restart_ollama = false
+    if !bs.ollama_installed {
+        pkgs.push("ollama")
+    }
+    if hw.vram_mb > 0u64 && !hw.unified_memory && bs.ollama_gpu == OllamaGpuBackend.None {
+        let gpkg = recommended_ollama_gpu_pkg(hw.gpu_vendor)
+        if !pkgs.contains(gpkg) {
+            pkgs.push(gpkg)
+        }
+        if bs.ollama_installed {
+            need_restart_ollama = true
+        }
+    }
+    if !bs.curl_installed {
+        pkgs.push("curl")
+    }
+    if pkgs.is_empty() {
+        return ""
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("sudo pacman -S")
+    for p in pkgs {
+        out.push_byte(32u8)
+        out.push_str(p)
+    }
+    if need_restart_ollama {
+        out.push_str(" && pkill -x ollama")
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "sudo pacman -S ollama" }
+}
+
+pub fn build_readiness_checks(hw: HardwareProfile, bs: BackendStatus) -> std.Vec<ReadinessCheck> {
+    let out = std.Vec.new<ReadinessCheck>()
+
+    // 1. Local AI runtime (Ollama / LM Studio)
+    if bs.ollama_installed {
+        out.push(ReadinessCheck {
+            id: "runtime",
+            title: "Local AI Engine (Ollama)",
+            status: "ok",
+            detail: "Ollama is installed and ready to download and run local models automatically.",
+            fix_cmd: "",
+        })
+    } else if bs.lmstudio_installed {
+        let gcmd = if hw.vram_mb > 0u64 && !hw.unified_memory {
+            "sudo pacman -S ollama ${recommended_ollama_gpu_pkg(hw.gpu_vendor)}"
+        } else {
+            "sudo pacman -S ollama"
+        }
+        out.push(ReadinessCheck {
+            id: "runtime",
+            title: "Local AI Engine (Ollama)",
+            status: "warn",
+            detail: "LM Studio CLI is available, but Dhampir's built-in chat runs seamlessly with Ollama.",
+            fix_cmd: gcmd,
+        })
+    } else {
+        let gcmd = if hw.vram_mb > 0u64 && !hw.unified_memory {
+            "sudo pacman -S ollama ${recommended_ollama_gpu_pkg(hw.gpu_vendor)}"
+        } else {
+            "sudo pacman -S ollama"
+        }
+        out.push(ReadinessCheck {
+            id: "runtime",
+            title: "Local AI Engine (Ollama)",
+            status: "missing",
+            detail: "Ollama is not installed yet. Install it so Dhampir can download and chat with local models automatically.",
+            fix_cmd: gcmd,
+        })
+    }
+
+    // 2. GPU acceleration (critical on discrete GPUs so models don't crawl on CPU)
+    if hw.vram_mb > 0u64 && !hw.unified_memory {
+        let vram_s = format_mem_gb(hw.vram_mb)
+        let rec_pkg = recommended_ollama_gpu_pkg(hw.gpu_vendor)
+        if bs.ollama_gpu != OllamaGpuBackend.None {
+            let lbl = ollama_gpu_backend_label(bs.ollama_gpu)
+            out.push(ReadinessCheck {
+                id: "gpu_accel",
+                title: "GPU Acceleration ($lbl)",
+                status: "ok",
+                detail: "${hw.gpu_name} ($vram_s VRAM) is accelerated via $lbl for full-speed replies.",
+                fix_cmd: "",
+            })
+        } else if bs.ollama_installed {
+            let alt_hint = if hw.gpu_vendor == GpuVendor.Amd {
+                " (or install ollama-vulkan for a smaller 44 MB Vulkan alternative)"
+            } else {
+                ""
+            }
+            out.push(ReadinessCheck {
+                id: "gpu_accel",
+                title: "GPU Acceleration Missing",
+                status: "missing",
+                detail: "${hw.gpu_name} ($vram_s VRAM) was detected, but Ollama only has CPU runners installed. Models will respond very slowly until you install $rec_pkg$alt_hint and restart Ollama.",
+                fix_cmd: "sudo pacman -S $rec_pkg && pkill -x ollama",
+            })
+        } else {
+            out.push(ReadinessCheck {
+                id: "gpu_accel",
+                title: "GPU Acceleration ($rec_pkg)",
+                status: "missing",
+                detail: "${hw.gpu_name} ($vram_s VRAM) detected — install $rec_pkg alongside Ollama so models run on your GPU instead of your CPU.",
+                fix_cmd: "sudo pacman -S ollama $rec_pkg",
+            })
+        }
+    } else if hw.unified_memory {
+        out.push(ReadinessCheck {
+            id: "gpu_accel",
+            title: "Unified Memory Acceleration",
+            status: "ok",
+            detail: "${hw.gpu_name} shares unified memory with the CPU for fast local inference.",
+            fix_cmd: "",
+        })
+    } else {
+        out.push(ReadinessCheck {
+            id: "gpu_accel",
+            title: "CPU Inference Mode",
+            status: "ok",
+            detail: "No discrete GPU detected — Dhampir will highlight compact models tuned for fast CPU replies.",
+            fix_cmd: "",
+        })
+    }
+
+    // 3. Hugging Face Hub network helper (curl)
+    if bs.curl_installed {
+        out.push(ReadinessCheck {
+            id: "hf_tools",
+            title: "Hugging Face Hub Lookup (curl)",
+            status: "ok",
+            detail: "curl is installed for live Hugging Face Hub search and 'Will this run?' link checks.",
+            fix_cmd: "",
+        })
+    } else {
+        out.push(ReadinessCheck {
+            id: "hf_tools",
+            title: "Hugging Face Hub Lookup (curl)",
+            status: "missing",
+            detail: "curl is needed to search Hugging Face Hub and check real GGUF file sizes from links.",
+            fix_cmd: "sudo pacman -S curl",
+        })
+    }
+
+    // 4. Drive space check
+    if hw.disk_total_mb > 0u64 {
+        let free_s = format_disk_space(hw.disk_free_mb)
+        let tot_s = format_disk_space(hw.disk_total_mb)
+        if hw.disk_free_mb >= 15360u64 {
+            out.push(ReadinessCheck {
+                id: "disk_space",
+                title: "Drive Space ($free_s free)",
+                status: "ok",
+                detail: "$free_s available out of $tot_s — plenty of room for local AI models.",
+                fix_cmd: "",
+            })
+        } else {
+            out.push(ReadinessCheck {
+                id: "disk_space",
+                title: "Low Drive Space ($free_s free)",
+                status: "warn",
+                detail: "Only $free_s free out of $tot_s. Most 7B-12B models need 5-9 GB of free space.",
+                fix_cmd: "",
+            })
+        }
+    }
+
+    out
+}
+
+pub fn needs_setup_attention(checks: std.Vec<ReadinessCheck>) -> bool {
+    for c in checks {
+        if c.status == "missing" {
+            return true
+        }
+    }
+    false
 }
 
 pub fn parse_ollama_tags_json(body: str) -> std.Vec<str> {
@@ -895,9 +1154,13 @@ pub fn is_ollama_running() -> bool needs { std.sys.Net } {
 }
 
 fn start_ollama_daemon() -> bool needs { std.sys.Net, std.sys.Process, std.sys.Clock } {
+    // Auto-enable Vulkan when only ollama-vulkan is installed, and set
+    // HSA_OVERRIDE_GFX_VERSION=10.3.0 on AMD RDNA2 gfx1031/gfx1032 GPUs (e.g. RX 6700 XT)
+    // unless already configured so ROCm uses the GPU instead of silently running on CPU.
+    let script = "if [ -z \"$${OLLAMA_VULKAN:-}\" ]; then if ! ls /usr/lib/ollama/rocm* /usr/lib/ollama/libggml-hip* /usr/lib/ollama/cuda* /usr/lib/ollama/libggml-cuda* /usr/local/lib/ollama/rocm* /usr/local/lib/ollama/cuda* >/dev/null 2>&1; then if ls /usr/lib/ollama/vulkan* /usr/lib/ollama/libggml-vulkan* /usr/local/lib/ollama/vulkan* /usr/local/lib/ollama/libggml-vulkan* >/dev/null 2>&1; then export OLLAMA_VULKAN=1; fi; fi; fi; if [ -z \"$${HSA_OVERRIDE_GFX_VERSION:-}\" ]; then if grep -qE '^gfx_target_version (100301|100302)$$' /sys/class/kfd/kfd/topology/nodes/*/properties 2>/dev/null; then export HSA_OVERRIDE_GFX_VERSION=10.3.0; fi; fi; if command -v setsid >/dev/null 2>&1; then setsid ollama serve </dev/null >/dev/null 2>&1 & else nohup ollama serve </dev/null >/dev/null 2>&1 & fi"
     let args = std.Vec.new<str>()
     args.push("-c")
-    args.push("if command -v setsid >/dev/null 2>&1; then setsid ollama serve </dev/null >/dev/null 2>&1 & else nohup ollama serve </dev/null >/dev/null 2>&1 & fi")
+    args.push(script)
     let cmd = std.sys.Command {
         program: "sh",
         args: move args,
