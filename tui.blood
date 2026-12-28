@@ -203,6 +203,108 @@ fn t_text() -> tui.Color { tui.Color.rgb(236u8, 238u8, 245u8) }
 fn t_muted() -> tui.Color { tui.Color.rgb(154u8, 160u8, 184u8) }
 fn t_user() -> tui.Color { tui.Color.rgb(96u8, 184u8, 245u8) }
 fn t_green() -> tui.Color { tui.Color.rgb(74u8, 222u8, 128u8) }
+fn t_rp_assistant() -> tui.Color { tui.Color.rgb(230u8, 198u8, 214u8) }
+fn t_rp_user() -> tui.Color { tui.Color.rgb(198u8, 223u8, 246u8) }
+
+@derive(std.Eq)
+pub struct ChatDisplayBlock {
+    text: str,
+    is_action: bool,
+    is_code: bool,
+}
+
+fn is_rp_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+// Splits a chat message into display blocks so roleplay actions wrapped in single
+// asterisks (*I get off the couch.*) render in styled italics without raw '*' markers,
+// while code fences and literal math/bullets ('2 * 3', '* item') stay untouched.
+pub fn parse_chat_display_blocks(content: str) -> std.Vec<ChatDisplayBlock> {
+    let out = std.Vec.new<ChatDisplayBlock>()
+    let in_code = false
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim()
+        if trimmed.starts_with("```") {
+            in_code = !in_code
+            continue
+        }
+        if in_code {
+            out.push(ChatDisplayBlock { text: raw_line.clone(), is_action: false, is_code: true })
+            continue
+        }
+        if trimmed.is_empty() {
+            out.push(ChatDisplayBlock { text: "", is_action: false, is_code: false })
+            continue
+        }
+        // Scan line for *action* spans (ignoring **bold**, `code`, and spaced '*')
+        let n = raw_line.len()
+        let i: u64 = 0u64
+        let seg_start: u64 = 0u64
+        let emitted_any = false
+        while i < n {
+            let b = raw_line.byte(i)
+            // Skip inline backtick code spans verbatim
+            if b == 96u8 { // '`'
+                let k = i + 1u64
+                while k < n && raw_line.byte(k) != 96u8 {
+                    k = k + 1u64
+                }
+                if k < n {
+                    i = k + 1u64
+                    continue
+                }
+            }
+            if b == 42u8 { // '*'
+                if i + 1u64 < n && raw_line.byte(i + 1u64) == 42u8 {
+                    // Skip '**' bold markers without treating as single-asterisk action
+                    i = i + 2u64
+                    continue
+                }
+                if i + 1u64 < n && !is_rp_ws(raw_line.byte(i + 1u64)) {
+                    let j = i + 1u64
+                    let found_end: std.Option<u64> = .None
+                    while j < n {
+                        if raw_line.byte(j) == 42u8 {
+                            if j + 1u64 < n && raw_line.byte(j + 1u64) == 42u8 {
+                                j = j + 2u64
+                                continue
+                            }
+                            if !is_rp_ws(raw_line.byte(j - 1u64)) {
+                                found_end = .Some(j)
+                                break
+                            }
+                        }
+                        j = j + 1u64
+                    }
+                    if found_end is .Some(end_idx) {
+                        if i > seg_start {
+                            let before = raw_line[seg_start..i].trim()
+                            if !before.is_empty() {
+                                out.push(ChatDisplayBlock { text: before, is_action: false, is_code: false })
+                                emitted_any = true
+                            }
+                        }
+                        let inner = raw_line[i + 1u64..end_idx].clone()
+                        out.push(ChatDisplayBlock { text: inner, is_action: true, is_code: false })
+                        emitted_any = true
+                        i = end_idx + 1u64
+                        seg_start = i
+                        continue
+                    }
+                }
+            }
+            i = i + 1u64
+        }
+        if seg_start < n {
+            let tail = if emitted_any { raw_line[seg_start..n].trim() } else { raw_line.clone() }
+            if !tail.is_empty() {
+                out.push(ChatDisplayBlock { text: tail, is_action: false, is_code: false })
+            }
+        }
+    }
+    out
+}
 
 fn t_fit_color(f: FitTier) -> tui.Color {
     match f {
@@ -1315,7 +1417,27 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     gap: 0u8,
                 }) { mut v =>
                     v.text(speaker, tui.TextOptions { foreground: speaker_fg, bold: true })
-                    v.text(msg.content, tui.TextOptions { foreground: t_text(), wrap: true })
+                    let blocks = parse_chat_display_blocks(msg.content)
+                    if blocks.is_empty() {
+                        v.text(msg.content, tui.TextOptions { foreground: t_text(), wrap: true })
+                    } else {
+                        for blk in blocks {
+                            if blk.is_action {
+                                v.text(blk.text, tui.TextOptions {
+                                    foreground: if is_user { t_rp_user() } else { t_rp_assistant() },
+                                    italic: true,
+                                    wrap: true,
+                                })
+                            } else if blk.is_code {
+                                v.text("  ${blk.text}", tui.TextOptions {
+                                    foreground: t_muted(),
+                                    wrap: true,
+                                })
+                            } else {
+                                v.text(blk.text, tui.TextOptions { foreground: t_text(), wrap: true })
+                            }
+                        }
+                    }
                 }
                 i = i + 1u64
             }
