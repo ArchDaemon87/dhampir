@@ -24,7 +24,14 @@ pub enum WorkerJob {
         model_id: str,
         tag: str,
         persona: str,
+        soul_override: bool,
+        soul_md: str,
         history: std.Vec<ChatMessage>,
+    },
+    LoadChatSoul {
+        chat_gen: u64,
+        model_id: str,
+        session_id: str,
     },
     HfSearch {
         gen: u64,
@@ -72,6 +79,10 @@ pub enum TuiMsg {
     CancelDeleteSession,
     ClearChat,
     CycleChatPersona,
+    ToggleChatSoul,
+    ChatSoulTemplate,
+    ChatSoulReset,
+    ChatSoulLoaded { chat_gen: u64, has_override: bool, soul_md: str },
     CopyCode { text: str },
     CopiedCode { ok: bool },
     SendChat,
@@ -145,6 +156,9 @@ pub struct TuiState {
     chat_model_id: std.Option<str>,
     chat_session_id: str,
     chat_persona: str,
+    chat_soul_editing: bool,
+    chat_soul_override: bool,
+    chat_soul_md: str,
     active_chat_gen: u64,
     chat_input: str,
     chat_cursor: u64,
@@ -1052,9 +1066,12 @@ fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
         .Some(mid) => {
             let eff = tui_model_default_preset(s, mid)
             s.active_chat_gen = s.active_chat_gen + 1u64
-            s.chat_model_id = .Some(mid)
+            s.chat_model_id = .Some(mid.clone())
             s.chat_session_id = ""
             s.chat_persona = eff
+            s.chat_soul_editing = false
+            s.chat_soul_override = false
+            s.chat_soul_md = ""
             s.chat_history.clear()
             s.chat_scroll_y = 0u32
             s.dragging_scrollbar = false
@@ -1063,6 +1080,11 @@ fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
             s.chat_input = ""
             s.chat_cursor = 0u64
             s.status_msg = ""
+            s.pending_jobs.push(WorkerJob.LoadChatSoul {
+                chat_gen: s.active_chat_gen,
+                model_id: mid,
+                session_id: "",
+            })
             tui.Action.Redraw
         },
         .None => {
@@ -1077,13 +1099,21 @@ fn resume_session_at(mut s: TuiState, index: u64) -> tui.Action {
         let sess = clone_session(s.saved_sessions[index])
         let model_def = tui_model_default_preset(s, sess.model_id)
         s.active_chat_gen = s.active_chat_gen + 1u64
-        s.chat_session_id = sess.id
-        s.chat_model_id = .Some(sess.model_id)
+        s.chat_session_id = sess.id.clone()
+        s.chat_model_id = .Some(sess.model_id.clone())
         s.chat_persona = if !sess.persona.is_empty() && find_persona_preset(sess.persona).is_some() {
             sess.persona
         } else {
             model_def
         }
+        s.chat_soul_editing = false
+        s.chat_soul_override = false
+        s.chat_soul_md = ""
+        s.pending_jobs.push(WorkerJob.LoadChatSoul {
+            chat_gen: s.active_chat_gen,
+            model_id: sess.model_id,
+            session_id: sess.id,
+        })
         s.chat_history = sess.messages
         s.chat_input = ""
         s.chat_cursor = 0u64
@@ -1443,8 +1473,40 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             }
             v.row(tui.Box { gap: 1u8 }) { mut v =>
                 action_pill(mut v, "btn_chat_style", "Style: $style_name (Ctrl+P)", false, TuiMsg.CycleChatPersona)
+                action_pill(mut v, "btn_chat_soul", if s.chat_soul_override { "SOUL.md * (Ctrl+O)" } else { "SOUL.md (Ctrl+O)" }, s.chat_soul_editing, TuiMsg.ToggleChatSoul)
                 action_pill(mut v, "btn_clear_chat", "New Chat", false, TuiMsg.ClearChat)
                 action_pill(mut v, "btn_back_browse", "Models (Esc)", true, TuiMsg.SwitchScreen { screen: TuiScreen.Browse })
+            }
+        }
+
+        if s.chat_soul_editing {
+            v.col(tui.Box {
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Hug,
+                background: t_surface_hi(),
+                border: tui.Border.Rounded,
+                border_color: t_accent(),
+                padding: tui.Insets { left: 2u8, right: 2u8, top: 1u8, bottom: 1u8 },
+                gap: 1u8,
+            }) { mut v =>
+                v.row(tui.Box { width: tui.Sizing.Fill, justify: tui.Justify.SpaceBetween }) { mut v =>
+                    let slbl = if s.chat_soul_override {
+                        "CHAT SOUL.md (Custom for this chat)"
+                    } else {
+                        "CHAT SOUL.md (Inheriting from $model_name — type to customize)"
+                    }
+                    v.text(slbl, tui.TextOptions { foreground: t_gold(), bold: true })
+                    v.text("Esc / Ctrl+O: Apply & Close", tui.TextOptions { foreground: t_accent(), bold: true })
+                }
+                let shown_soul = if s.chat_soul_md.is_empty() { "_" } else { "${s.chat_soul_md}_" }
+                v.text(shown_soul, tui.TextOptions { foreground: t_text(), wrap: true })
+                v.row(tui.Box { gap: 1u8 }) { mut v =>
+                    action_pill(mut v, "btn_cs_done", "Apply & Close (Esc)", true, TuiMsg.ToggleChatSoul)
+                    action_pill(mut v, "btn_cs_tpl", "Starter Template (Ctrl+T)", false, TuiMsg.ChatSoulTemplate)
+                    if s.chat_soul_override {
+                        action_pill(mut v, "btn_cs_rst", "Reset to Default (Ctrl+R)", false, TuiMsg.ChatSoulReset)
+                    }
+                }
             }
         }
 
@@ -1562,7 +1624,7 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             height: tui.Sizing.Hug,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("Enter: Send | Ctrl+P: Cycle style | Ctrl+U: Clear | Arrows/Home/End: Cursor | PgUp/PgDn/Wheel: Scroll | Esc: Back", tui.TextOptions { foreground: t_muted() })
+            v.text("Enter: Send | Ctrl+P: Style | Ctrl+O: SOUL.md | Ctrl+U: Clear | Arrows: Cursor | PgUp/PgDn/Wheel: Scroll | Esc: Back", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -2207,6 +2269,8 @@ fn dispatch_chat_send(mut s: TuiState) -> tui.Action {
         model_id,
         tag,
         persona: s.chat_persona.clone(),
+        soul_override: s.chat_soul_override,
+        soul_md: s.chat_soul_md.clone(),
         history: clone_chat_history(s.chat_history),
     })
     tui.Action.Redraw
@@ -2424,16 +2488,91 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             s.active_chat_gen = s.active_chat_gen + 1u64
             s.chat_session_id = ""
             s.chat_persona = next_p
+            s.chat_soul_editing = false
+            s.chat_soul_override = false
+            s.chat_soul_md = ""
             s.chat_history.clear()
             s.chat_scroll_y = 0u32
             s.waiting_reply = false
             s.status_msg = "Started a new chat."
+            if s.chat_model_id is .Some(mid) {
+                s.pending_jobs.push(WorkerJob.LoadChatSoul {
+                    chat_gen: s.active_chat_gen,
+                    model_id: mid.clone(),
+                    session_id: "",
+                })
+            }
             tui.Action.Redraw
         },
         TuiMsg.CycleChatPersona => {
             s.chat_persona = next_persona_id(s.chat_persona)
             let name = persona_display_name(s.chat_persona)
             s.status_msg = "This chat style: $name"
+            tui.Action.Redraw
+        },
+        TuiMsg.ToggleChatSoul => {
+            if s.chat_soul_editing {
+                s.chat_soul_editing = false
+                if s.chat_soul_override {
+                    if !s.chat_session_id.is_empty() {
+                        s.persona_scope_gen = s.persona_scope_gen + 1u64
+                        let cmid = match s.chat_model_id { .Some(m) => m.clone(), .None => "" }
+                        s.pending_jobs.push(WorkerJob.SavePersona {
+                            gen: s.persona_scope_gen,
+                            model_id: cmid,
+                            session_id: s.chat_session_id.clone(),
+                            preset_id: s.chat_persona.clone(),
+                            soul_md: s.chat_soul_md.clone(),
+                            clear_override: false,
+                        })
+                        s.status_msg = "Saved SOUL.md for this chat!"
+                    } else {
+                        s.status_msg = "Custom SOUL.md ready — applies on your first message!"
+                    }
+                } else {
+                    s.status_msg = ""
+                }
+            } else {
+                s.chat_soul_editing = true
+                s.status_msg = "Editing this chat's SOUL.md (paste supported, Esc/Ctrl+O to apply)."
+            }
+            tui.Action.Redraw
+        },
+        TuiMsg.ChatSoulTemplate => {
+            s.chat_soul_md = tui_soul_template()
+            s.chat_soul_override = true
+            s.status_msg = "Loaded starter SOUL.md template for this chat."
+            tui.Action.Redraw
+        },
+        TuiMsg.ChatSoulReset => {
+            s.chat_soul_override = false
+            let cmid = match s.chat_model_id { .Some(m) => m.clone(), .None => "" }
+            if !s.chat_session_id.is_empty() {
+                s.persona_scope_gen = s.persona_scope_gen + 1u64
+                s.pending_jobs.push(WorkerJob.SavePersona {
+                    gen: s.persona_scope_gen,
+                    model_id: cmid.clone(),
+                    session_id: s.chat_session_id.clone(),
+                    preset_id: "",
+                    soul_md: "",
+                    clear_override: true,
+                })
+            }
+            if !cmid.is_empty() {
+                s.pending_jobs.push(WorkerJob.LoadChatSoul {
+                    chat_gen: s.active_chat_gen,
+                    model_id: cmid,
+                    session_id: "",
+                })
+            }
+            s.status_msg = "Reset chat SOUL.md to model default."
+            tui.Action.Redraw
+        },
+        TuiMsg.ChatSoulLoaded { chat_gen, has_override, soul_md } => {
+            if chat_gen == s.active_chat_gen && !s.chat_soul_override {
+                s.chat_soul_override = has_override
+                s.chat_soul_md = soul_md
+            }
             tui.Action.Redraw
         },
         TuiMsg.CopyCode { text } => {
@@ -2735,6 +2874,12 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             }
             let pasted = std.text.from_utf8_lossy(buf.view_of())
             if s.screen == TuiScreen.Chat {
+                if s.chat_soul_editing {
+                    let clean = sanitize_paste_text(pasted, true)
+                    s.chat_soul_md = "${s.chat_soul_md}$clean"
+                    s.chat_soul_override = true
+                    return tui.Action.Redraw
+                }
                 let clean = sanitize_paste_text(pasted, false)
                 let (next, pos) = insert_str_at_cursor(s.chat_input, s.chat_cursor, clean)
                 s.chat_input = next
@@ -2795,6 +2940,42 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
 
             // --- Chat Screen ---
             if s.screen == TuiScreen.Chat {
+                // Ctrl+O toggles inline Chat SOUL.md editor
+                if (mods & terminal.MOD_CTRL) != 0u8 && (code == 111u32 || code == 79u32) {
+                    return on_msg(mut s, TuiMsg.ToggleChatSoul)
+                }
+                if s.chat_soul_editing {
+                    if is_ctrl_u {
+                        s.chat_soul_md = ""
+                        s.chat_soul_override = true
+                        return tui.Action.Redraw
+                    }
+                    if (mods & terminal.MOD_CTRL) != 0u8 && (code == 116u32 || code == 84u32) {
+                        return on_msg(mut s, TuiMsg.ChatSoulTemplate)
+                    }
+                    if (mods & terminal.MOD_CTRL) != 0u8 && (code == 114u32 || code == 82u32) {
+                        return on_msg(mut s, TuiMsg.ChatSoulReset)
+                    }
+                    if code == terminal.KEY_ESCAPE {
+                        return on_msg(mut s, TuiMsg.ToggleChatSoul)
+                    }
+                    if is_enter_key(code) {
+                        s.chat_soul_md = append_unicode_char(s.chat_soul_md, 10u32)
+                        s.chat_soul_override = true
+                        return tui.Action.Redraw
+                    }
+                    if code == terminal.KEY_BACKSPACE {
+                        s.chat_soul_md = drop_last_char(s.chat_soul_md)
+                        s.chat_soul_override = true
+                        return tui.Action.Redraw
+                    }
+                    if is_printable_key(mods, code) {
+                        s.chat_soul_md = append_unicode_char(s.chat_soul_md, code)
+                        s.chat_soul_override = true
+                        return tui.Action.Redraw
+                    }
+                    return tui.Action.None
+                }
                 if is_ctrl_u {
                     s.chat_input = ""
                     s.chat_cursor = 0u64
@@ -3465,6 +3646,8 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
     let chat_model_id: std.Option<str> = .None
     let chat_session_id = ""
     let chat_persona = default_persona.clone()
+    let chat_soul_override = false
+    let chat_soul_md = ""
     let active_chat_gen: u64 = 0u64
     let chat_history = std.Vec.new<ChatMessage>()
     let chat_scroll_y: u32 = 0u32
@@ -3526,6 +3709,9 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             chat_model_id: chat_model_id.clone(),
             chat_session_id: chat_session_id.clone(),
             chat_persona: chat_persona.clone(),
+            chat_soul_editing: false,
+            chat_soul_override,
+            chat_soul_md: chat_soul_md.clone(),
             active_chat_gen,
             chat_input: "",
             chat_cursor: 0u64,
@@ -3581,12 +3767,16 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                 loop {
                     let job = try { req_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
                     match move job {
-                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, history } => {
+                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, soul_override, soul_md: job_soul_override, history } => {
                             let eff_persona = match find_persona_preset(persona) {
                                 .Some(p) => p.id,
                                 .None => load_effective_chat_persona(pdir, dir, model_id, session_id),
                             }
-                            let job_soul = load_effective_chat_soul(pdir, model_id, session_id)
+                            let job_soul = if soul_override {
+                                job_soul_override.clone()
+                            } else {
+                                load_effective_chat_soul(pdir, model_id, session_id)
+                            }
                             let sys_prompt = build_system_prompt(eff_persona, job_soul)
                             let with_sys = apply_system_prompt(history, sys_prompt)
                             let (ok, reply) = ollama_chat_reply_result(tag, with_sys)
@@ -3625,6 +3815,9 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                 persona: eff_persona,
                             }
                             let saved_ok = save_session(dir, sess)
+                            if saved_ok && soul_override {
+                                let _ = save_chat_soul(pdir, sid, job_soul_override)
+                            }
                             let saved_opt: std.Option<ChatSession> = if saved_ok { .Some(clone_session(sess)) } else { .None }
                             send_desktop_notification_with_dir(has_gui, pdir, "$display_name replied", reply, false, false)
                             let _ = reply_sink.send(TuiMsg.ChatReply {
@@ -3634,6 +3827,16 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                 session_id: sid,
                                 saved_ok,
                                 saved_session: saved_opt,
+                            })
+                            let _ = waker.wake()
+                        },
+                        WorkerJob.LoadChatSoul { chat_gen, model_id, session_id } => {
+                            let ho = !session_id.is_empty() && has_chat_soul_override(pdir, session_id)
+                            let sm = load_effective_chat_soul(pdir, model_id, session_id)
+                            let _ = reply_sink.send(TuiMsg.ChatSoulLoaded {
+                                chat_gen,
+                                has_override: ho,
+                                soul_md: sm,
                             })
                             let _ = waker.wake()
                         },
@@ -3804,6 +4007,8 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         chat_model_id = state.chat_model_id
         chat_session_id = state.chat_session_id
         chat_persona = state.chat_persona
+        chat_soul_override = state.chat_soul_override
+        chat_soul_md = state.chat_soul_md
         active_chat_gen = state.active_chat_gen
         chat_history = state.chat_history
         chat_scroll_y = state.chat_scroll_y
@@ -3987,6 +4192,8 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             chat_model_id = .Some(m.id.clone())
                             chat_session_id = ""
                             chat_persona = load_effective_model_persona(pdir, m.id)
+                            chat_soul_override = false
+                            chat_soul_md = load_effective_model_soul(pdir, m.id)
                             model_personas = load_installed_model_personas(pdir, installed_tags, saved_sessions)
                             chat_history = std.Vec.new<ChatMessage>()
                             chat_scroll_y = 0u32

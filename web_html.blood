@@ -176,6 +176,25 @@ pub fn web_index_html() -> str {
     border-radius: var(--radius); padding: 10px 16px; gap: 10px; flex-wrap: wrap;
   }
   .chat-head strong { font-family: var(--serif); font-size: 17px; }
+  .btn.soul-custom { border-color: rgba(219,84,114,.72); color: var(--accent-hi); background: rgba(219,84,114,.14); }
+  .chat-soul-drawer {
+    display: none; flex-direction: column; gap: 8px;
+    background: var(--surface); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(219,84,114,.52);
+    box-shadow: 0 8px 26px rgba(0,0,0,.44), inset 0 1px 0 rgba(217,184,140,.12);
+    border-radius: var(--radius); padding: 12px 14px;
+  }
+  .chat-soul-drawer.open { display: flex; }
+  .chat-soul-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .chat-soul-editor {
+    width: 100%; min-height: 118px; max-height: 260px; resize: vertical;
+    background: rgba(10, 8, 16, 0.88); border: 1px solid var(--border); border-radius: 9px;
+    padding: 10px 12px; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px; line-height: 1.5; outline: none;
+  }
+  .chat-soul-editor:focus { border-color: var(--accent); box-shadow: 0 0 12px rgba(219,84,114,.22); }
   .chat-messages {
     flex: 1; overflow-y: auto;
     background: rgba(14, 11, 22, 0.82); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
@@ -501,10 +520,25 @@ pub fn web_index_html() -> str {
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <label for="chat-persona-select" style="font-size:12px;color:var(--muted);">Style:</label>
           <select id="chat-persona-select" class="persona-select" title="Choose personality for this chat"></select>
+          <button class="btn" id="btn-chat-soul" type="button" title="Customize SOUL.md for this chat session">SOUL.md</button>
           <span id="chat-status" style="font-size:12px;color:var(--muted);"></span>
           <button class="btn" id="btn-new-chat">New Chat</button>
           <button class="btn" id="btn-chat-history">Saved Chats</button>
         </div>
+      </div>
+      <div class="chat-soul-drawer" id="chat-soul-drawer">
+        <div class="chat-soul-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="sec-label" style="margin:0;">Chat SOUL.md</span>
+            <span class="scope-pill" id="chat-soul-badge">Inheriting Model Default</span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <button class="btn" id="btn-chat-soul-tpl" type="button" style="padding:5px 10px;font-size:12px;">Starter Template</button>
+            <button class="btn" id="btn-chat-soul-reset" type="button" style="padding:5px 10px;font-size:12px;display:none;">Reset to Default</button>
+            <button class="btn primary" id="btn-chat-soul-save" type="button" style="padding:5px 11px;font-size:12px;">Apply &amp; Hide</button>
+          </div>
+        </div>
+        <textarea class="chat-soul-editor" id="chat-soul-editor" placeholder="Fine-tune this chat's role, project context, character sheet, or rules in Markdown..."></textarea>
       </div>
       <div class="chat-messages" id="chat-messages"></div>
       <div class="chat-composer">
@@ -688,6 +722,10 @@ const state = {
   chatModelId: null,
   chatSessionId: '',
   chatPersona: '',
+  chatSoulOpen: false,
+  chatSoulOverride: false,
+  chatSoulMd: '',
+  chatSoulLoadSeq: 0,
   chatMessages: [],
   chatGen: 0,
   hfSearchSeq: 0,
@@ -824,7 +862,7 @@ function switchTab(name) {
   $$('.view').forEach(v => v.classList.remove('active'));
   $(`#view-${name}`).classList.add('active');
   if (name === 'history') renderHistory();
-  if (name === 'chat') renderChat();
+  if (name === 'chat') { renderChat(); if (!state.chatSoulOverride) loadChatSoul(false); }
   if (name === 'hf' && !state.hfLoadedOnce) { state.hfLoadedOnce = true; searchHF(); }
   if (name === 'personality') { renderPersonaScopeSelectors(); loadPersona(false); }
   if (name === 'wiki') renderWikiDecoder();
@@ -1105,6 +1143,7 @@ function renderDetail() {
     state.chatPersona = modelDefaultPreset(m.id);
     state.chatMessages = [];
     syncChatPersonaSelect();
+    loadChatSoul(true);
     $('#chat-status').textContent = '';
     setDaphne('idle', '');
     switchTab('chat');
@@ -1166,6 +1205,7 @@ async function installModel(m) {
       state.chatPersona = modelDefaultPreset(m.id);
       state.chatMessages = [];
       syncChatPersonaSelect();
+      loadChatSoul(true);
       $('#chat-status').textContent = `${m.name} is installed and ready!`;
       switchTab('chat');
       return;
@@ -1450,7 +1490,9 @@ async function sendChat() {
         session_id: state.chatSessionId,
         model_id: state.chatModelId,
         messages: state.chatMessages,
-        persona: state.chatPersona || modelDefaultPreset(state.chatModelId)
+        persona: state.chatPersona || modelDefaultPreset(state.chatModelId),
+        soul_override: !!state.chatSoulOverride,
+        soul_md: state.chatSoulMd || ''
       })
     });
     const out = await res.json();
@@ -1518,11 +1560,160 @@ $('#btn-new-chat').addEventListener('click', () => {
   state.chatPersona = modelDefaultPreset(state.chatModelId);
   state.chatMessages = [];
   syncChatPersonaSelect();
-  $('#chat-status').textContent = 'New chat started — pick a style anytime!';
+  loadChatSoul(true);
+  $('#chat-status').textContent = 'New chat started — pick a style or edit SOUL.md anytime!';
   setDaphne('idle', '');
   renderChat();
 });
 $('#btn-chat-history').addEventListener('click', () => switchTab('history'));
+
+function updateChatSoulUi() {
+  const btn = $('#btn-chat-soul');
+  const badge = $('#chat-soul-badge');
+  const resetBtn = $('#btn-chat-soul-reset');
+  const drawer = $('#chat-soul-drawer');
+  const mName = modelLabelById(state.chatModelId || '') || 'Model';
+  if (btn) {
+    btn.classList.toggle('soul-custom', !!state.chatSoulOverride);
+    btn.textContent = state.chatSoulOverride ? 'SOUL.md ★' : 'SOUL.md';
+  }
+  if (badge) {
+    badge.classList.toggle('custom', !!state.chatSoulOverride);
+    badge.textContent = state.chatSoulOverride
+      ? (state.chatSessionId ? 'Custom SOUL.md for this chat' : 'Custom SOUL.md (ready for first message)')
+      : `Inheriting from ${mName} (edit to customize this chat)`;
+  }
+  if (resetBtn) resetBtn.style.display = state.chatSoulOverride ? '' : 'none';
+  if (drawer) drawer.classList.toggle('open', !!state.chatSoulOpen);
+}
+
+async function loadChatSoul(resetDraft) {
+  if (resetDraft) {
+    state.chatSoulOverride = false;
+    state.chatSoulMd = '';
+    state.chatSoulOpen = false;
+  }
+  updateChatSoulUi();
+  if (!state.chatModelId) return;
+  const seq = ++state.chatSoulLoadSeq;
+  const params = new URLSearchParams();
+  params.set('model_id', state.chatModelId);
+  if (state.chatSessionId) params.set('session_id', state.chatSessionId);
+  try {
+    const res = await fetch(`/api/persona?${params.toString()}`);
+    if (!res.ok) return;
+    const out = await res.json();
+    if (seq !== state.chatSoulLoadSeq) return;
+    if (!state.chatSoulOverride || resetDraft) {
+      state.chatSoulMd = out.soul_md || '';
+      state.chatSoulOverride = !!(state.chatSessionId && out.has_override);
+      const ed = $('#chat-soul-editor');
+      if (ed) ed.value = state.chatSoulMd;
+    }
+    updateChatSoulUi();
+  } catch (_) {}
+}
+
+async function applyChatSoul(closeAfter) {
+  const ed = $('#chat-soul-editor');
+  if (ed) state.chatSoulMd = ed.value;
+  state.chatSoulOverride = true;
+  if (state.chatSessionId) {
+    try {
+      const res = await fetch('/api/persona', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model_id: state.chatModelId || '',
+          session_id: state.chatSessionId,
+          active_preset: state.chatPersona || modelDefaultPreset(state.chatModelId),
+          soul_md: state.chatSoulMd,
+          clear_override: false
+        })
+      });
+      const out = await res.json();
+      if (res.ok && out.ok) {
+        if (out.sessions && state.data) state.data.sessions = out.sessions;
+        $('#chat-status').textContent = 'Saved SOUL.md for this chat!';
+      } else {
+        $('#chat-status').textContent = out.message || 'Could not save SOUL.md.';
+      }
+    } catch (_) {
+      $('#chat-status').textContent = 'Could not reach Dhampir server.';
+    }
+  } else {
+    $('#chat-status').textContent = 'Custom SOUL.md ready — applies on your first message!';
+  }
+  if (closeAfter) state.chatSoulOpen = false;
+  updateChatSoulUi();
+}
+
+async function resetChatSoul() {
+  if (state.chatSessionId) {
+    try {
+      const res = await fetch('/api/persona', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model_id: state.chatModelId || '',
+          session_id: state.chatSessionId,
+          clear_override: true
+        })
+      });
+      const out = await res.json();
+      if (res.ok && out.ok) {
+        if (out.sessions && state.data) state.data.sessions = out.sessions;
+        if (out.active_preset) {
+          state.chatPersona = out.active_preset;
+          syncChatPersonaSelect();
+        }
+        state.chatSoulOverride = false;
+        state.chatSoulMd = out.soul_md || '';
+        const ed = $('#chat-soul-editor');
+        if (ed) ed.value = state.chatSoulMd;
+        $('#chat-status').textContent = 'Reset chat SOUL.md to model default.';
+        updateChatSoulUi();
+        return;
+      }
+    } catch (_) {}
+  }
+  state.chatSoulOverride = false;
+  await loadChatSoul(false);
+  $('#chat-status').textContent = 'Reset chat SOUL.md to model default.';
+}
+
+if ($('#btn-chat-soul')) {
+  $('#btn-chat-soul').addEventListener('click', () => {
+    state.chatSoulOpen = !state.chatSoulOpen;
+    if (state.chatSoulOpen && !state.chatSoulOverride) loadChatSoul(false);
+    updateChatSoulUi();
+    if (state.chatSoulOpen) $('#chat-soul-editor')?.focus();
+  });
+}
+if ($('#chat-soul-editor')) {
+  $('#chat-soul-editor').addEventListener('input', (e) => {
+    state.chatSoulMd = e.target.value;
+    state.chatSoulOverride = true;
+    updateChatSoulUi();
+  });
+}
+if ($('#btn-chat-soul-save')) {
+  $('#btn-chat-soul-save').addEventListener('click', () => applyChatSoul(true));
+}
+if ($('#btn-chat-soul-reset')) {
+  $('#btn-chat-soul-reset').addEventListener('click', resetChatSoul);
+}
+if ($('#btn-chat-soul-tpl')) {
+  $('#btn-chat-soul-tpl').addEventListener('click', () => {
+    const ed = $('#chat-soul-editor');
+    if (ed) {
+      ed.value = SOUL_TEMPLATE;
+      state.chatSoulMd = SOUL_TEMPLATE;
+      state.chatSoulOverride = true;
+      updateChatSoulUi();
+    }
+  });
+}
 
 function renderHistory() {
   const el = $('#view-history');
@@ -1557,6 +1748,7 @@ function renderHistory() {
     state.chatPersona = s.persona || modelDefaultPreset(s.model_id);
     state.chatMessages = s.messages.map(m => ({ role: m.role, content: m.content }));
     syncChatPersonaSelect();
+    loadChatSoul(true);
     $('#chat-status').textContent = '';
     setDaphne('idle', '');
     switchTab('chat');
