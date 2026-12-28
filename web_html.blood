@@ -189,16 +189,51 @@ pub fn web_index_html() -> str {
   .msg.user .msg-body .rp-action { color: #c8dff6; }
   .msg-body strong { font-weight: 700; color: #ffffff; }
   .msg-body .msg-code {
-    background: rgba(10, 8, 16, 0.85); border: 1px solid rgba(148,118,146,.32);
-    border-radius: 5px; padding: 1px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12.5px; color: var(--accent-hi);
+    background: rgba(13, 17, 23, 0.92); border: 1px solid rgba(139, 148, 158, 0.28);
+    border-radius: 6px; padding: 1.5px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px; color: #e6edf3;
   }
-  .msg-body .msg-pre {
-    margin: 8px 0; padding: 10px 12px; border-radius: 8px;
-    background: rgba(10, 8, 16, 0.9); border: 1px solid var(--border);
-    overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12.5px; line-height: 1.5; white-space: pre; color: var(--text);
+  .gh-code {
+    position: relative; margin: 10px 0; border-radius: 8px;
+    background: #0d1117; border: 1px solid rgba(139, 148, 158, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.03);
+    overflow: hidden; white-space: normal;
   }
+  .gh-code-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 10px 6px 14px;
+    background: rgba(22, 27, 34, 0.92);
+    border-bottom: 1px solid rgba(139, 148, 158, 0.18);
+  }
+  .gh-code-lang {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; font-weight: 600; color: #8b949e; letter-spacing: .3px;
+    text-transform: lowercase;
+  }
+  .gh-code pre {
+    margin: 0; padding: 14px 16px; overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px; line-height: 1.55; white-space: pre; color: #e6edf3;
+    tab-size: 4;
+  }
+  .gh-code.no-head pre { padding-right: 48px; }
+  .gh-copy-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    background: rgba(22, 27, 34, 0.88); color: #8b949e;
+    border: 1px solid rgba(139, 148, 158, 0.28); border-radius: 6px;
+    padding: 5px 7px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .gh-code.no-head .gh-copy-btn {
+    position: absolute; top: 9px; right: 9px;
+  }
+  .gh-copy-btn:hover { background: #21262d; color: #e6edf3; border-color: rgba(139, 148, 158, 0.55); }
+  .gh-copy-btn.copied { color: #3fb950; border-color: rgba(63, 185, 80, 0.6); background: rgba(63, 185, 80, 0.12); }
+  .gh-copy-btn svg { width: 15px; height: 15px; display: block; fill: currentColor; }
+  .tok-kw { color: #ff7b72; }
+  .tok-str { color: #a5d6ff; }
+  .tok-com { color: #8b949e; font-style: italic; }
+  .tok-num { color: #79c0ff; }
   .msg.user { align-self: flex-end; background: rgba(44, 62, 92, 0.62); border: 1px solid rgba(124,196,250,.38); }
   .msg.assistant { align-self: flex-start; background: rgba(30, 24, 42, 0.88); border: 1px solid rgba(148,118,146,.32); }
   .msg-who { font-size: 17px; font-weight: 700; font-family: var(--serif); font-variant: small-caps; letter-spacing: .8px; line-height: 1.25; margin-bottom: 6px; color: var(--accent-hi); text-shadow: 0 0 12px rgba(219,84,114,.32); }
@@ -1232,17 +1267,146 @@ function formatInlineChat(text) {
   return out;
 }
 
+const COPY_ICON_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"></path><path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"></path></svg>';
+const CHECK_ICON_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"></path></svg>';
+
+const CODE_KEYWORDS = new Set([
+  'fn','pub','priv','let','mut','const','static','struct','enum','trait','impl','type','namespace','service','layer','provide','needs','fails','try','catch','match','if','else','for','while','loop','in','break','continue','return','move','defer','scope','fork','true','false','null','None','Some','Ok','Err',
+  'def','class','import','from','as','pass','raise','except','finally','with','yield','lambda','async','await','and','or','not','is','elif','True','False',
+  'function','var','new','this','super','extends','export','default','switch','case','throw','typeof','instanceof','void','undefined',
+  'int','char','float','double','long','short','unsigned','signed','sizeof','typedef','include','define','auto','nullptr','bool','string','package','func','go','chan','select','map','range',
+  'sudo','echo','export','then','fi','do','done','esac','local','SELECT','FROM','WHERE','INSERT','INTO','UPDATE','DELETE','CREATE','TABLE','JOIN','ORDER','GROUP','BY','LIMIT'
+]);
+
+function highlightCode(code, lang) {
+  const lo = (lang || '').toLowerCase();
+  const hashComment = !lo || /^(sh|bash|zsh|shell|py|python|rb|ruby|yaml|yml|toml|dockerfile|makefile|r|perl|conf|ini)$/.test(lo);
+  const slashComment = !lo || /^(c|cpp|cc|h|hpp|rs|rust|blood|js|jsx|ts|tsx|java|go|cs|swift|kt|php|css|scss|jsonc)$/.test(lo);
+  let out = '';
+  let i = 0;
+  const n = code.length;
+  const isIdStart = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_';
+  const isIdCont = (c) => isIdStart(c) || (c >= '0' && c <= '9');
+  const isDigit = (c) => c >= '0' && c <= '9';
+  while (i < n) {
+    const ch = code[i];
+    // Block comment /* ... */
+    if (slashComment && ch === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      const stop = end === -1 ? n : end + 2;
+      out += `<span class="tok-com">${esc(code.slice(i, stop))}</span>`;
+      i = stop;
+      continue;
+    }
+    // Line comment // ...
+    if (slashComment && ch === '/' && code[i + 1] === '/' && (i === 0 || code[i - 1] !== ':')) {
+      let end = code.indexOf('\n', i);
+      if (end === -1) end = n;
+      out += `<span class="tok-com">${esc(code.slice(i, end))}</span>`;
+      i = end;
+      continue;
+    }
+    // Hash comment # ... (not inside C #include or URLs)
+    if (hashComment && ch === '#' && (i === 0 || code[i - 1] === ' ' || code[i - 1] === '\t' || code[i - 1] === '\n')) {
+      let end = code.indexOf('\n', i);
+      if (end === -1) end = n;
+      out += `<span class="tok-com">${esc(code.slice(i, end))}</span>`;
+      i = end;
+      continue;
+    }
+    // String literals "...", '...', `...`
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let j = i + 1;
+      while (j < n && code[j] !== ch) {
+        if (code[j] === '\\' && j + 1 < n) j += 2;
+        else if (code[j] === '\n' && ch !== '`') break;
+        else j++;
+      }
+      if (j < n && code[j] === ch) {
+        out += `<span class="tok-str">${esc(code.slice(i, j + 1))}</span>`;
+        i = j + 1;
+        continue;
+      }
+    }
+    // Numbers
+    if (isDigit(ch) && (i === 0 || !isIdCont(code[i - 1]))) {
+      let j = i + 1;
+      while (j < n && (isDigit(code[j]) || code[j] === '.' || code[j] === 'x' || code[j] === 'X' || (code[j] >= 'a' && code[j] <= 'f') || (code[j] >= 'A' && code[j] <= 'F') || code[j] === '_')) j++;
+      out += `<span class="tok-num">${esc(code.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+    // Identifiers / keywords
+    if (isIdStart(ch)) {
+      let j = i + 1;
+      while (j < n && isIdCont(code[j])) j++;
+      const word = code.slice(i, j);
+      if (CODE_KEYWORDS.has(word)) {
+        out += `<span class="tok-kw">${esc(word)}</span>`;
+      } else {
+        out += esc(word);
+      }
+      i = j;
+      continue;
+    }
+    out += esc(ch);
+    i++;
+  }
+  return out;
+}
+
+function renderCodeBlockHtml(code, lang) {
+  const cleanLang = String(lang || '').trim().replace(/[^a-zA-Z0-9_+#.-]/g, '').slice(0, 24);
+  const cleanCode = String(code ?? '').replace(/\n$/, '');
+  const highlighted = highlightCode(cleanCode, cleanLang);
+  if (cleanLang) {
+    return `<div class="gh-code"><div class="gh-code-head"><span class="gh-code-lang">${esc(cleanLang)}</span><button class="gh-copy-btn" type="button" title="Copy code" aria-label="Copy code">${COPY_ICON_SVG}</button></div><pre><code>${highlighted}</code></pre></div>`;
+  }
+  return `<div class="gh-code no-head"><button class="gh-copy-btn" type="button" title="Copy code" aria-label="Copy code">${COPY_ICON_SVG}</button><pre><code>${highlighted}</code></pre></div>`;
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {}
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) {}
+  document.body.removeChild(ta);
+  return ok;
+}
+
 function formatChatText(raw) {
   const s = String(raw ?? '').replace(/\r\n/g, '\n');
-  const parts = s.split(/(```[^\n]*\n[\s\S]*?```)/g);
-  return parts.map(part => {
-    if (part.startsWith('```') && part.endsWith('```') && part.length >= 6) {
-      const nl = part.indexOf('\n');
-      const code = nl !== -1 ? part.slice(nl + 1, -3) : part.slice(3, -3);
-      return `<pre class="msg-pre"><code>${esc(code.replace(/\n$/, ''))}</code></pre>`;
+  const out = [];
+  const re = /```([^\n`]*)\n([\s\S]*?)(?:```|$)/g;
+  let lastIdx = 0;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > lastIdx) {
+      let before = s.slice(lastIdx, m.index);
+      if (out.length > 0 && before.startsWith('\n')) before = before.slice(1);
+      if (before.endsWith('\n')) before = before.slice(0, -1);
+      if (before.length) out.push(formatInlineChat(before));
     }
-    return formatInlineChat(part);
-  }).join('');
+    out.push(renderCodeBlockHtml(m[2], m[1]));
+    lastIdx = re.lastIndex;
+  }
+  if (lastIdx < s.length) {
+    let tail = s.slice(lastIdx);
+    if (out.length > 0 && tail.startsWith('\n')) tail = tail.slice(1);
+    if (tail.length) out.push(formatInlineChat(tail));
+  }
+  return out.join('');
 }
 
 function renderChat() {
@@ -1324,6 +1488,26 @@ async function sendChat() {
 }
 
 $('#btn-send').addEventListener('click', sendChat);
+$('#chat-messages').addEventListener('click', async (e) => {
+  const btn = e.target.closest('.gh-copy-btn');
+  if (!btn) return;
+  const block = btn.closest('.gh-code');
+  const codeEl = block ? block.querySelector('pre code') : null;
+  const text = codeEl ? codeEl.textContent : '';
+  if (!text) return;
+  const ok = await copyTextToClipboard(text);
+  if (ok) {
+    btn.classList.add('copied');
+    btn.innerHTML = CHECK_ICON_SVG;
+    btn.title = 'Copied!';
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      btn.classList.remove('copied');
+      btn.innerHTML = COPY_ICON_SVG;
+      btn.title = 'Copy code';
+    }, 2000);
+  }
+});
 $('#chat-input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
 });

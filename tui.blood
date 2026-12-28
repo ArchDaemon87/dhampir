@@ -48,6 +48,9 @@ pub enum WorkerJob {
         soul_md: str,
         clear_override: bool,
     },
+    CopyClipboard {
+        text: str,
+    },
 }
 
 @derive(std.Eq)
@@ -69,6 +72,8 @@ pub enum TuiMsg {
     CancelDeleteSession,
     ClearChat,
     CycleChatPersona,
+    CopyCode { text: str },
+    CopiedCode { ok: bool },
     SendChat,
     ChatReply {
         chat_gen: u64,
@@ -211,6 +216,7 @@ pub struct ChatDisplayBlock {
     text: str,
     is_action: bool,
     is_code: bool,
+    lang: str = "",
 }
 
 fn is_rp_ws(b: u8) -> bool {
@@ -219,22 +225,37 @@ fn is_rp_ws(b: u8) -> bool {
 
 // Splits a chat message into display blocks so roleplay actions wrapped in single
 // asterisks (*I get off the couch.*) render in styled italics without raw '*' markers,
-// while code fences and literal math/bullets ('2 * 3', '* item') stay untouched.
+// and fenced code blocks (```lang ... ```) group into GitHub-style bordered boxes.
 pub fn parse_chat_display_blocks(content: str) -> std.Vec<ChatDisplayBlock> {
     let out = std.Vec.new<ChatDisplayBlock>()
     let in_code = false
+    let code_lang = ""
+    let code_buf = std.bytes.Bytes.new()
     for raw_line in content.lines() {
         let trimmed = raw_line.trim()
         if trimmed.starts_with("```") {
-            in_code = !in_code
+            if !in_code {
+                in_code = true
+                code_lang = trimmed[3u64..trimmed.len()].trim()
+                code_buf.clear()
+            } else {
+                in_code = false
+                let code_txt = std.text.from_utf8_lossy(code_buf.view_of())
+                out.push(ChatDisplayBlock { text: code_txt, is_action: false, is_code: true, lang: code_lang.clone() })
+                code_lang = ""
+                code_buf.clear()
+            }
             continue
         }
         if in_code {
-            out.push(ChatDisplayBlock { text: raw_line.clone(), is_action: false, is_code: true })
+            if code_buf.len() > 0u64 {
+                code_buf.push_byte(10u8)
+            }
+            code_buf.push_str(raw_line)
             continue
         }
         if trimmed.is_empty() {
-            out.push(ChatDisplayBlock { text: "", is_action: false, is_code: false })
+            out.push(ChatDisplayBlock { text: "", is_action: false, is_code: false, lang: "" })
             continue
         }
         // Scan line for *action* spans (ignoring **bold**, `code`, and spaced '*')
@@ -281,12 +302,12 @@ pub fn parse_chat_display_blocks(content: str) -> std.Vec<ChatDisplayBlock> {
                         if i > seg_start {
                             let before = raw_line[seg_start..i].trim()
                             if !before.is_empty() {
-                                out.push(ChatDisplayBlock { text: before, is_action: false, is_code: false })
+                                out.push(ChatDisplayBlock { text: before, is_action: false, is_code: false, lang: "" })
                                 emitted_any = true
                             }
                         }
                         let inner = raw_line[i + 1u64..end_idx].clone()
-                        out.push(ChatDisplayBlock { text: inner, is_action: true, is_code: false })
+                        out.push(ChatDisplayBlock { text: inner, is_action: true, is_code: false, lang: "" })
                         emitted_any = true
                         i = end_idx + 1u64
                         seg_start = i
@@ -299,11 +320,51 @@ pub fn parse_chat_display_blocks(content: str) -> std.Vec<ChatDisplayBlock> {
         if seg_start < n {
             let tail = if emitted_any { raw_line[seg_start..n].trim() } else { raw_line.clone() }
             if !tail.is_empty() {
-                out.push(ChatDisplayBlock { text: tail, is_action: false, is_code: false })
+                out.push(ChatDisplayBlock { text: tail, is_action: false, is_code: false, lang: "" })
             }
         }
     }
+    if in_code && code_buf.len() > 0u64 {
+        let code_txt = std.text.from_utf8_lossy(code_buf.view_of())
+        out.push(ChatDisplayBlock { text: code_txt, is_action: false, is_code: true, lang: code_lang })
+    }
     out
+}
+
+fn copy_text_to_clipboard(text: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    // Write to a short-lived temp file and pipe to wl-copy / xclip / xsel cleanly
+    let tmp = "/tmp/dhampir-clip.txt"
+    let wrote = try {
+        std.sys.Fs.write_atomic(tmp, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !wrote {
+        return false
+    }
+    let script = "if command -v wl-copy >/dev/null 2>&1; then wl-copy < \"$$1\"; elif command -v xclip >/dev/null 2>&1; then xclip -selection clipboard < \"$$1\"; elif command -v xsel >/dev/null 2>&1; then xsel --clipboard --input < \"$$1\"; else exit 1; fi"
+    let args = std.Vec.new<str>()
+    args.push("-c")
+    args.push(script)
+    args.push("_")
+    args.push(tmp.clone())
+    let cmd = std.sys.Command {
+        program: "sh",
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 3000000000u64,
+    }
+    let ok = try {
+        let out = std.sys.Process.run_status(cmd)?
+        out.status is std.sys.Exit.Code { code: 0u8 }
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = try { std.sys.Fs.remove(tmp)? } catch { std.sys.IoError { .. } => () }
+    ok
 }
 
 fn t_fit_color(f: FitTier) -> tui.Color {
@@ -1421,6 +1482,7 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     if blocks.is_empty() {
                         v.text(msg.content, tui.TextOptions { foreground: t_text(), wrap: true })
                     } else {
+                        let bi: u64 = 0u64
                         for blk in blocks {
                             if blk.is_action {
                                 v.text(blk.text, tui.TextOptions {
@@ -1429,13 +1491,30 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                                     wrap: true,
                                 })
                             } else if blk.is_code {
-                                v.text("  ${blk.text}", tui.TextOptions {
-                                    foreground: t_muted(),
-                                    wrap: true,
-                                })
+                                let ckey = "code_${i}_$bi"
+                                let clbl = if blk.lang.is_empty() { "code" } else { blk.lang.clone() }
+                                v.col_keyed(ckey, tui.Box {
+                                    width: tui.Sizing.Fill,
+                                    height: tui.Sizing.Hug,
+                                    background: t_bg(),
+                                    border: tui.Border.Rounded,
+                                    border_color: t_border(),
+                                    padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
+                                    gap: 0u8,
+                                }) { mut v =>
+                                    v.row(tui.Box { width: tui.Sizing.Fill, justify: tui.Justify.SpaceBetween }) { mut v =>
+                                        v.text(clbl, tui.TextOptions { foreground: t_muted(), dim: true })
+                                        action_pill(mut v, "cp_${i}_$bi", "Copy", false, TuiMsg.CopyCode { text: blk.text.clone() })
+                                    }
+                                    v.text(blk.text, tui.TextOptions {
+                                        foreground: t_text(),
+                                        wrap: true,
+                                    })
+                                }
                             } else {
                                 v.text(blk.text, tui.TextOptions { foreground: t_text(), wrap: true })
                             }
+                            bi = bi + 1u64
                         }
                     }
                 }
@@ -2355,6 +2434,17 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             s.chat_persona = next_persona_id(s.chat_persona)
             let name = persona_display_name(s.chat_persona)
             s.status_msg = "This chat style: $name"
+            tui.Action.Redraw
+        },
+        TuiMsg.CopyCode { text } => {
+            s.pending_jobs.push(WorkerJob.CopyClipboard { text })
+            s.status_msg = "Copying code block..."
+            tui.Action.Redraw
+        },
+        TuiMsg.CopiedCode { ok } => {
+            if s.screen == TuiScreen.Chat {
+                s.status_msg = if ok { "Copied code block to clipboard!" } else { "Could not access clipboard (install wl-clipboard or xclip)." }
+            }
             tui.Action.Redraw
         },
         TuiMsg.SendChat => dispatch_chat_send(mut s),
@@ -3664,6 +3754,11 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                 soul_md: sm,
                                 sessions: load_sessions(dir),
                             })
+                            let _ = waker.wake()
+                        },
+                        WorkerJob.CopyClipboard { text } => {
+                            let ok = copy_text_to_clipboard(text)
+                            let _ = reply_sink.send(TuiMsg.CopiedCode { ok })
                             let _ = waker.wake()
                         },
                     }

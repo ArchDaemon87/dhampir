@@ -818,10 +818,10 @@ test "roleplay asterisk action parsing in chat messages" {
     assert !blocks[4].is_action && blocks[4].text == "Want anything?"
 
     // Code fences, inline code, bold **...**, math '2 * 3 * 4', and bullets '* item' must NOT be treated as actions
-    let safe = "Compute 2 * 3 * 4 and **bold** and `int *ptr`\n* Bullet item\n```c\nint *x = 0;\n```"
+    let safe = "Compute 2 * 3 * 4 and **bold** and `int *ptr`\n* Bullet item\n```c\nint *x = 0;\nreturn *x;\n```"
     let sblocks = parse_chat_display_blocks(safe)
     assert sblocks.len() == 3u64
     assert !sblocks[0].is_action && !sblocks[0].is_code
     assert !sblocks[1].is_action && sblocks[1].text == "* Bullet item"
-    assert sblocks[2].is_code && sblocks[2].text == "int *x = 0;"
+    assert sblocks[2].is_code && sblocks[2].lang == "c" && sblocks[2].text == "int *x = 0;\nreturn *x;"
 }
