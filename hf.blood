@@ -871,6 +871,54 @@ pub fn extract_quant_from_filename(filename: str) -> str {
     ""
 }
 
+fn is_hf_vision_addon(filename: str) -> bool {
+    let lo = to_ascii_lower(filename)
+    let base_lo = to_ascii_lower(model_name_tail(filename))
+    lo.contains("mmproj") || base_lo.contains("projector")
+}
+
+fn is_hf_draft_or_addon(filename: str) -> bool {
+    let lo = to_ascii_lower(filename)
+    let base_lo = to_ascii_lower(model_name_tail(filename))
+    if lo.starts_with("mtp/") || lo.contains("/mtp/")
+        || lo.starts_with("draft/") || lo.contains("/draft/")
+        || lo.starts_with("speculative/") || lo.contains("/speculative/")
+        || lo.starts_with("adapter/") || lo.contains("/adapter/")
+        || lo.starts_with("adapters/") || lo.contains("/adapters/") {
+        return true
+    }
+    base_lo.starts_with("dspark-") || base_lo.starts_with("dspark_")
+        || base_lo.starts_with("dflash-") || base_lo.starts_with("dflash_")
+        || base_lo.starts_with("mtp-") || base_lo.starts_with("mtp_")
+        || base_lo.starts_with("eagle-") || base_lo.starts_with("eagle_")
+        || base_lo.starts_with("medusa-") || base_lo.starts_with("medusa_")
+        || base_lo.contains("-draft-") || base_lo.contains("_draft_")
+        || base_lo.contains("-draft.") || base_lo.contains("_draft.")
+        || base_lo.contains("-mtp-") || base_lo.contains("_mtp_")
+        || base_lo.contains("-mtp.") || base_lo.contains("_mtp.")
+        || base_lo.contains("-dflash-") || base_lo.contains("_dflash_")
+        || base_lo.contains("-dflash.") || base_lo.contains("_dflash.")
+        || base_lo.contains("imatrix")
+}
+
+fn is_preferred_q4_name(lo: str) -> bool {
+    lo.contains("q4_k_m")
+        || lo.contains("iq4_xs")
+        || lo.contains("q4_k_s")
+        || lo.contains("ud-q4_k")
+        || lo.contains("q4_0")
+}
+
+fn hf_file_sort_bucket(f: HfFile) -> u64 {
+    if f.is_vision || f.is_draft {
+        2u64
+    } else if f.shard_total > 0u64 {
+        1u64
+    } else {
+        0u64
+    }
+}
+
 pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
     let out = std.Vec.new<HfFile>()
     let sib_start = match find_top_level_json_value(raw, "siblings") {
@@ -890,13 +938,8 @@ pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
                 }
             }
             if size_bytes > 50000000u64 {
-                let base_lo = to_ascii_lower(model_name_tail(fname))
-                let is_vision = base_lo.contains("mmproj")
-                let is_draft = base_lo.starts_with("dspark-")
-                    || base_lo.contains("-draft-")
-                    || base_lo.contains("_draft_")
-                    || base_lo.contains("-draft.")
-                    || base_lo.contains("_draft.")
+                let is_vision = is_hf_vision_addon(fname)
+                let is_draft = is_hf_draft_or_addon(fname)
                 let (s_idx, s_tot) = parse_shard_info(fname)
                 let quant = extract_quant_from_filename(fname)
                 out.push(HfFile {
@@ -911,16 +954,22 @@ pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
             }
         }
     }
-    // Stable insertion sort ascending by size_bytes
+    // Stable insertion sort: standalone models first, then sharded models, then add-ons; ascending by size within each group
     let count = out.len()
     let i: u64 = 1u64
     while i < count {
         let cur = clone_hf_file(out[i])
+        let cur_b = hf_file_sort_bucket(cur)
         let j = i
-        while j > 0u64 && cur.size_bytes < out[j - 1u64].size_bytes {
-            let prev = clone_hf_file(out[j - 1u64])
-            try { let _ = std.Vec.replace(mut out, j, move prev)? } catch { std.NotFound { .. } => () }
-            j = j - 1u64
+        while j > 0u64 {
+            let prev_b = hf_file_sort_bucket(out[j - 1u64])
+            if cur_b < prev_b || (cur_b == prev_b && cur.size_bytes < out[j - 1u64].size_bytes) {
+                let prev = clone_hf_file(out[j - 1u64])
+                try { let _ = std.Vec.replace(mut out, j, move prev)? } catch { std.NotFound { .. } => () }
+                j = j - 1u64
+            } else {
+                break
+            }
         }
         try { let _ = std.Vec.replace(mut out, j, move cur)? } catch { std.NotFound { .. } => () }
         i = i + 1u64
@@ -932,7 +981,7 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
     let files = parse_hf_repo_files(raw_json)
     let summary = summarize_from_name(repo)
 
-    // Pick preferred standalone model file (Q4_K_M / IQ4_XS / Q4_K_S, else smallest standalone)
+    // Pick preferred standalone model file (Q4_K_M / IQ4_XS / Q4_K_S / UD-Q4_K / Q4_0, else smallest standalone)
     let pref_size: u64 = 0u64
     let saw_standalone = false
     for f in files {
@@ -944,15 +993,18 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
             pref_size = f.size_bytes
             saw_standalone = true
         }
-        if lo.contains("q4_k_m") || lo.contains("iq4_xs") || lo.contains("q4_k_s") {
+        if is_preferred_q4_name(lo) {
             pref_size = f.size_bytes
             break
         }
     }
 
     // Group sharded files by prefix so multiple quantizations aren't averaged together.
+    // Prefer a standard Q4 shard group when available so the verdict matches Q4 estimates.
     let best_shard_combined: u64 = 0u64
     let best_shard_total: u64 = 0u64
+    let best_q4_shard_combined: u64 = 0u64
+    let best_q4_shard_total: u64 = 0u64
     if !saw_standalone {
         let seen_prefixes = std.Vec.new<str>()
         for f in files {
@@ -974,10 +1026,20 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
                 }
             }
             let est_comb = if g_cnt >= g_tot { g_sum } else if g_cnt > 0u64 { (g_sum / g_cnt) * g_tot } else { 0u64 }
-            if est_comb > 0u64 && (best_shard_combined == 0u64 || est_comb < best_shard_combined) {
-                best_shard_combined = est_comb
-                best_shard_total = g_tot
+            if est_comb > 0u64 {
+                if is_preferred_q4_name(pref) && (best_q4_shard_combined == 0u64 || est_comb < best_q4_shard_combined) {
+                    best_q4_shard_combined = est_comb
+                    best_q4_shard_total = g_tot
+                }
+                if best_shard_combined == 0u64 || est_comb < best_shard_combined {
+                    best_shard_combined = est_comb
+                    best_shard_total = g_tot
+                }
             }
+        }
+        if best_q4_shard_combined > 0u64 {
+            best_shard_combined = best_q4_shard_combined
+            best_shard_total = best_q4_shard_total
         }
     }
 

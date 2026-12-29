@@ -2129,12 +2129,17 @@ async function runCompatibilityCheck(rawInput) {
       return;
     }
     const fileSize = (f) => f.size || f.lfs?.size || 0;
-    const ggufs = (info.siblings || [])
-      .filter(f => f.rfilename && f.rfilename.toLowerCase().endsWith('.gguf') && fileSize(f) > 50000000)
-      .sort((a, b) => fileSize(a) - fileSize(b));
     const baseName = (fname) => fname.split('/').pop();
-    const isVisionFn = (fname) => /mmproj/i.test(baseName(fname));
-    const isDraftFn = (fname) => /^dspark-/i.test(baseName(fname)) || /[-_]draft[-_.]/i.test(baseName(fname));
+    const isVisionFn = (fname) => /mmproj/i.test(fname) || /projector/i.test(baseName(fname));
+    const isDraftFn = (fname) => {
+      const lo = String(fname || '').toLowerCase();
+      const bn = baseName(lo);
+      if (/^(?:mtp|draft|speculative|adapters?)\/|\/(?:mtp|draft|speculative|adapters?)\//.test(lo)) return true;
+      return /^(?:dspark|dflash|mtp|eagle|medusa)[-_]/.test(bn)
+        || /[-_](?:draft|mtp|dflash)[-_.]/.test(bn)
+        || bn.includes('imatrix');
+    };
+    const isPrefQ4 = (fname) => /q4_k_m|iq4_xs|q4_k_s|ud-q4_k|q4_0/i.test(fname);
     const parseShard = (fname) => {
       const m = fname.match(/^(.*)-(\d{5})-of-(\d{5})\.gguf$/i);
       if (!m) return null;
@@ -2143,9 +2148,13 @@ async function runCompatibilityCheck(rawInput) {
       return { prefix: m[1].toLowerCase(), idx, tot };
     };
     const isShard = (fname) => parseShard(fname) !== null;
+    const fileBucket = (f) => (isVisionFn(f.rfilename) || isDraftFn(f.rfilename)) ? 2 : isShard(f.rfilename) ? 1 : 0;
+    const ggufs = (info.siblings || [])
+      .filter(f => f.rfilename && f.rfilename.toLowerCase().endsWith('.gguf') && fileSize(f) > 50000000)
+      .sort((a, b) => (fileBucket(a) - fileBucket(b)) || (fileSize(a) - fileSize(b)));
     const modelFiles = ggufs.filter(f => !isVisionFn(f.rfilename) && !isDraftFn(f.rfilename) && !isShard(f.rfilename));
     const shardFiles = ggufs.filter(f => !isVisionFn(f.rfilename) && !isDraftFn(f.rfilename) && isShard(f.rfilename));
-    const preferred = modelFiles.find(f => /q4_k_m|iq4_xs|q4_k_s/i.test(f.rfilename)) || modelFiles[0];
+    const preferred = modelFiles.find(f => isPrefQ4(f.rfilename)) || modelFiles[0];
     let bestFit = preferred ? estimateFitForBytes(fileSize(preferred)) : null;
     if (!bestFit && shardFiles.length) {
       // Group shards by filename prefix before -NNNNN-of-MMMMM.gguf so quants aren't mixed
@@ -2153,16 +2162,20 @@ async function runCompatibilityCheck(rawInput) {
       for (const f of shardFiles) {
         const sh = parseShard(f.rfilename);
         if (!sh) continue;
-        const g = groups.get(sh.prefix) || { sum: 0, cnt: 0, tot: sh.tot };
+        const g = groups.get(sh.prefix) || { prefix: sh.prefix, sum: 0, cnt: 0, tot: sh.tot };
         g.sum += fileSize(f);
         g.cnt += 1;
         groups.set(sh.prefix, g);
       }
-      let bestComb = 0, bestTot = 0;
+      let bestComb = 0, bestTot = 0, bestQ4Comb = 0, bestQ4Tot = 0;
       for (const g of groups.values()) {
         const comb = g.cnt >= g.tot ? g.sum : (g.sum / g.cnt) * g.tot;
-        if (comb > 0 && (!bestComb || comb < bestComb)) { bestComb = comb; bestTot = g.tot; }
+        if (comb > 0) {
+          if (isPrefQ4(g.prefix) && (!bestQ4Comb || comb < bestQ4Comb)) { bestQ4Comb = comb; bestQ4Tot = g.tot; }
+          if (!bestComb || comb < bestComb) { bestComb = comb; bestTot = g.tot; }
+        }
       }
+      if (bestQ4Comb > 0) { bestComb = bestQ4Comb; bestTot = bestQ4Tot; }
       if (bestComb > 0) {
         bestFit = estimateFitForBytes(bestComb);
         bestFit.reason = `This model is split into ${bestTot} large shard files (~${bestFit.gb.toFixed(0)} GB total combined). ${bestFit.reason}`;
@@ -2226,7 +2239,7 @@ async function runCompatibilityCheck(rawInput) {
                 : `<button class="btn primary" style="padding:4px 10px;font-size:11.5px;" data-hf-repo="${esc(repo)}" data-hf-quant="${esc(q)}" data-hf-file="${esc(f.rfilename)}" ${state.busyInstall ? 'disabled' : ''}>Install</button>`;
               return `<div class="file-row"><span class="fname">${esc(f.rfilename)}</span><span style="display:flex;align-items:center;gap:8px;white-space:nowrap;"><span style="color:var(--muted)">${ff.gb.toFixed(1)} GB</span>${badgeHtml}${btnHtml}</span></div>`;
             }).join('')}
-            ${hiddenCount > 0 ? `<div style="font-size:12px;color:var(--muted);padding:4px 2px;">...and ${hiddenCount} more larger files on Hugging Face.</div>` : ''}
+            ${hiddenCount > 0 ? `<div style="font-size:12px;color:var(--muted);padding:4px 2px;">...and ${hiddenCount} more files (larger quants or add-ons) on Hugging Face.</div>` : ''}
           </div>
         </div>` : ''}
         <div>

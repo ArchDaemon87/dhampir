@@ -348,9 +348,10 @@ test "hf json parsing shards addons and humanized errors" {
     let repo_json = "{\"id\":\"ISTA-DASLab/DeepSeek-V4.1-GGUF\",\"siblings\":[{\"rfilename\":\"mmproj-DeepSeek-Q8_0.gguf\",\"size\":500000000},{\"rfilename\":\"dspark-DeepSeek-MXFP4.gguf\",\"size\":7900000000},{\"rfilename\":\"DeepSeek-IQ1_M-00001-of-00005.gguf\",\"size\":20000000000},{\"rfilename\":\"DeepSeek-IQ1_M-00002-of-00005.gguf\",\"size\":20000000000}]}"
     let files = parse_hf_repo_files(repo_json)
     assert files.len() == 4u64
-    assert files[0].is_vision
-    assert files[1].is_draft
-    assert files[2].shard_idx == 1u64 && files[2].shard_total == 5u64
+    assert files[0].shard_idx == 1u64 && files[0].shard_total == 5u64
+    assert files[1].shard_idx == 2u64 && files[1].shard_total == 5u64
+    assert files[2].is_vision
+    assert files[3].is_draft
     assert extract_quant_from_filename("gemma-4-12B-Q4_K_M.gguf") == "Q4_K_M"
     assert extract_quant_from_filename("gemma-4-12B-IQ3_XXS.gguf") == "IQ3_XXS"
 
@@ -851,4 +852,38 @@ test "custom chat title sanitization and session renaming" {
             assert false
         }
     }
+}
+
+test "hf repo report excludes MTP and dflash add-ons and sorts real models first" {
+    let hw = HardwareProfile {
+        ram_mb: 32768u64,
+        vram_mb: 12288u64,
+        gpu_name: "AMD Radeon RX 6700 XT",
+        gpu_vendor: GpuVendor.Amd,
+        cpu_cores: 24u64,
+        unified_memory: false,
+        disk_free_mb: 200000u64,
+        disk_total_mb: 1000000u64,
+    }
+    let sharded_json = "{\"siblings\":[{\"rfilename\":\"MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf\",\"size\":214748364},{\"rfilename\":\"MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf\",\"size\":1610612736},{\"rfilename\":\"mmproj-F16.gguf\",\"size\":858993459},{\"rfilename\":\"UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf\",\"size\":10415295692},{\"rfilename\":\"UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf\",\"size\":10415295692},{\"rfilename\":\"UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf\",\"size\":12348030976},{\"rfilename\":\"UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf\",\"size\":12348030976}]}"
+    let rep = build_hf_repo_report(hw, "unsloth/Qwen4-35B-A3B-GGUF", sharded_json)
+    assert rep.fit_tier == FitTier.TightFit
+    assert rep.fit_verdict == "MAYBE - TIGHT FIT"
+    assert rep.files.len() == 7u64
+    // Shards must sort before MTP/mmproj add-ons
+    assert rep.files[0].shard_total == 2u64
+    assert !rep.files[0].is_draft && !rep.files[0].is_vision
+    // Add-ons must be at the end and properly flagged
+    assert rep.files[4].is_draft
+    assert rep.files[5].is_vision
+    assert rep.files[6].is_draft
+
+    // Merged LoRA standalone model file must NOT be falsely flagged as a draft add-on,
+    // and standalone models must sort ahead of shards and add-ons.
+    let standalone_json = "{\"siblings\":[{\"rfilename\":\"MTP/dflash-Model-Q4_K_M.gguf\",\"size\":214748364},{\"rfilename\":\"Qwen4-35B-A3B-hierophant-LoRA-Q4_K_M.gguf\",\"size\":23622320128}]}"
+    let rep2 = build_hf_repo_report(hw, "khimaros/unsloth-Qwen4-35B-A3B-hierophant-LoRA-GGUF", standalone_json)
+    assert rep2.fit_tier == FitTier.TightFit
+    assert rep2.files.len() == 2u64
+    assert !rep2.files[0].is_draft && rep2.files[0].filename == "Qwen4-35B-A3B-hierophant-LoRA-Q4_K_M.gguf"
+    assert rep2.files[1].is_draft
 }
