@@ -887,3 +887,95 @@ test "hf repo report excludes MTP and dflash add-ons and sorts real models first
     assert !rep2.files[0].is_draft && rep2.files[0].filename == "Qwen4-35B-A3B-hierophant-LoRA-Q4_K_M.gguf"
     assert rep2.files[1].is_draft
 }
+
+test "vision capability detection via Ollama /api/show and catalog heuristics" {
+    assert model_supports_vision_heuristic("gemma3-12b", "gemma3:12b", "Gemma 3 12B")
+    assert model_supports_vision_heuristic("gemma3-4b", "gemma3:4b", "Gemma 3 4B")
+    assert !model_supports_vision_heuristic("gemma3-1b", "gemma3:1b", "Gemma 3 1B")
+    assert model_supports_vision_heuristic("gemma-4-12b-heretic", "hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M", "Gemma 4 12B Heretic")
+    assert model_supports_vision_heuristic("ministral-3-14b", "hf.co/mistralai/Ministral-3-14B-Instruct-2512-GGUF:Q4_K_M", "Ministral 3 14B")
+    assert model_supports_vision_heuristic("qwen2.5vl-7b", "qwen2.5vl:7b", "Qwen 2.5 VL 7B")
+    assert !model_supports_vision_heuristic("llama3.1-8b", "llama3.1:8b", "Llama 3.1 8B")
+    assert !model_supports_vision_heuristic("qwen2.5-coder-7b", "qwen2.5-coder:7b", "Qwen 2.5 Coder 7B")
+
+    assert parse_ollama_show_vision("{\"capabilities\":[\"completion\",\"vision\",\"tools\"]}") == .Some(true)
+    assert parse_ollama_show_vision("{\"capabilities\":[\"completion\",\"tools\"]}") == .Some(false)
+    assert parse_ollama_show_vision("{\"projector_info\":{\"clip.vision.block_count\":24}}") == .Some(true)
+    assert parse_ollama_show_vision("{\"details\":{\"family\":\"llama\"}}") is .None
+}
+
+test "image and document attachments classification, Ollama payload, persistence, and backwards compatibility" {
+    let (k1, m1) = classify_attachment_filename("screenshot.PNG")
+    assert k1 == "image" && m1 == "image/png"
+    let (k2, m2) = classify_attachment_filename("/home/user/report.pdf")
+    assert k2 == "document" && m2 == "application/pdf"
+    let (k3, m3) = classify_attachment_filename("notes.md")
+    assert k3 == "document" && m3 == "text/plain"
+    let (k4, _) = classify_attachment_filename("archive.zip")
+    assert k4.is_empty()
+
+    assert is_safe_attachment_filename("1700000100-1-gemma-0-0.png")
+    assert !is_safe_attachment_filename("../evil.png")
+    assert !is_safe_attachment_filename(".hidden.png")
+    assert attachment_mime_for_saved_file("1700000100-1-gemma-0-0.webp") == .Some("image/webp")
+    assert attachment_mime_for_saved_file("1700000100-1-gemma-0-0.txt") is .None
+    assert strip_data_url_prefix("data:image/png;base64,iVBORw0=") == "iVBORw0="
+
+    // Build payload with image + document and verify Ollama JSON formatting
+    let raw_img = std.bytes.of_str("fake-png-bytes")
+    let img_b64 = std.enc.base64_str(raw_img.view_of(), std.enc.Base64.Standard)
+    let atts = std.Vec.new<ChatAttachment>()
+    atts.push(ChatAttachment {
+        name: "photo.png",
+        kind: "image",
+        mime: "image/png",
+        size_bytes: 14u64,
+        data_b64: img_b64.clone(),
+        text: "",
+        saved_file: "",
+    })
+    atts.push(ChatAttachment {
+        name: "spec.md",
+        kind: "document",
+        mime: "text/plain",
+        size_bytes: 20u64,
+        data_b64: "",
+        text: "Hello from spec doc!",
+        saved_file: "",
+    })
+    let hist = std.Vec.new<ChatMessage>()
+    hist.push(ChatMessage { role: "user", content: "", attachments: atts })
+    assert make_session_title(hist, "gemma3-12b") == "About photo.png"
+    let payload = build_ollama_chat_payload("gemma3:12b", hist)
+    assert payload.contains("[Attached document: spec.md]")
+    assert payload.contains("Hello from spec doc!")
+    assert payload.contains("\"images\":[\"$img_b64\"]")
+
+    // Persistence strips base64 from session JSON, saves image to attachments/, rehydrates cleanly, and deletes on cleanup
+    provide { std.sys.MemFs } {
+        let att_dir = "/mem/att_test"
+        let sid = "1700000200-1-gemma3"
+        let persisted = persist_session_attachments(att_dir, sid, hist)
+        assert persisted[0].attachments[0].data_b64.is_empty()
+        assert persisted[0].attachments[0].saved_file == "1700000200-1-gemma3-0-0.png"
+        assert persisted[0].attachments[1].text == "Hello from spec doc!"
+
+        let hydrated = rehydrate_attachments_for_ollama(att_dir, persisted)
+        assert hydrated[0].attachments[0].data_b64 == img_b64
+
+        delete_session_attachments(att_dir, sid)
+        let after_del = rehydrate_attachments_for_ollama(att_dir, persisted)
+        assert after_del[0].attachments[0].data_b64.is_empty()
+    }
+
+    // Legacy saved chat JSON without `attachments` field still decodes cleanly
+    let legacy_json = "{\"id\":\"1700000001-1-llama\",\"model_id\":\"llama3.1-8b\",\"title\":\"Old Chat\",\"updated_at\":1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"persona\":\"default\"}"
+    let dec: std.Option<ChatSession> = try { .Some(std.json.decode<ChatSession>(legacy_json)?) } catch { std.json.Bad { .. } => .None }
+    if dec is .Some(s) {
+        assert s.messages.len() == 1u64
+        assert s.messages[0].content == "hi"
+        assert s.messages[0].attachments.is_empty()
+    } else {
+        assert false
+    }
+}

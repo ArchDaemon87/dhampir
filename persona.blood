@@ -515,6 +515,7 @@ pub fn apply_system_prompt(history: std.Vec<ChatMessage>, sys_prompt: str) -> st
             out.push(ChatMessage {
                 role: msg.role.clone(),
                 content: msg.content.clone(),
+                attachments: clone_attachments(msg.attachments),
             })
         }
     }

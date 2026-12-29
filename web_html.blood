@@ -266,13 +266,86 @@ pub fn web_index_html() -> str {
   .msg-who { font-size: 17px; font-weight: 700; font-family: var(--serif); font-variant: small-caps; letter-spacing: .8px; line-height: 1.25; margin-bottom: 6px; color: var(--accent-hi); text-shadow: 0 0 12px rgba(219,84,114,.32); }
   .msg.user .msg-who { color: var(--good); text-shadow: 0 0 12px rgba(124,196,250,.28); }
   .chat-composer {
-    display: flex; gap: 10px;
+    display: flex; gap: 10px; align-items: flex-end;
     background: var(--surface); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
     border: 1px solid rgba(219,84,114,.55);
     box-shadow: 0 6px 24px rgba(0,0,0,.42);
     border-radius: var(--radius); padding: 10px;
   }
   .chat-composer textarea { flex: 1; background: transparent; border: none; outline: none; resize: none; height: 46px; font-size: 14px; line-height: 1.4; }
+  .chat-view { position: relative; }
+  .cap-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; font-weight: 700; letter-spacing: .3px;
+    padding: 2px 8px; border-radius: 999px;
+    border: 1px solid rgba(148,118,146,.42); background: rgba(24,18,34,.75); color: var(--muted);
+    white-space: nowrap;
+  }
+  .cap-pill.vision {
+    border-color: rgba(245,194,107,.55); background: rgba(245,194,107,.12); color: var(--gold);
+  }
+  .btn-attach {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 12px; height: 42px; flex-shrink: 0;
+  }
+  .btn-attach svg { width: 16px; height: 16px; fill: currentColor; display: block; }
+  .chat-attach-tray {
+    display: none; flex-wrap: wrap; gap: 8px;
+    padding: 8px 10px; border-radius: 10px;
+    background: rgba(18, 13, 28, 0.88); border: 1px solid rgba(219,84,114,.42);
+  }
+  .chat-attach-tray.open { display: flex; }
+  .att-chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: rgba(30, 22, 44, 0.94); border: 1px solid var(--border);
+    border-radius: 9px; padding: 5px 8px; max-width: 260px; font-size: 12px;
+  }
+  .att-chip img {
+    width: 36px; height: 36px; object-fit: cover; border-radius: 6px;
+    border: 1px solid rgba(219,84,114,.4); flex-shrink: 0;
+  }
+  .att-chip-icon {
+    width: 30px; height: 30px; border-radius: 6px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(219,84,114,.16); border: 1px solid rgba(219,84,114,.35);
+    color: var(--accent-hi); font-size: 14px; font-weight: 700;
+  }
+  .att-chip-info { min-width: 0; display: flex; flex-direction: column; }
+  .att-chip-name { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .att-chip-meta { color: var(--muted); font-size: 11px; }
+  .att-remove {
+    background: transparent; border: none; color: var(--muted); cursor: pointer;
+    font-size: 15px; line-height: 1; padding: 2px 4px; border-radius: 4px; flex-shrink: 0;
+  }
+  .att-remove:hover { color: #ff8095; background: rgba(219,84,114,.16); }
+  .msg-atts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .msg-att-img {
+    max-width: 220px; max-height: 170px; border-radius: 8px; cursor: zoom-in;
+    border: 1px solid rgba(219,84,114,.45); box-shadow: 0 4px 12px rgba(0,0,0,.35);
+    object-fit: cover; display: block;
+  }
+  .msg-att-doc {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 10px; border-radius: 8px; font-size: 12px;
+    background: rgba(14, 11, 24, 0.72); border: 1px solid rgba(148,118,146,.42); color: var(--text);
+  }
+  .chat-drop-overlay {
+    position: absolute; inset: 0; z-index: 40; border-radius: var(--radius);
+    background: rgba(18, 11, 28, 0.86); backdrop-filter: blur(8px);
+    border: 2px dashed var(--accent-hi);
+    box-shadow: inset 0 0 40px rgba(219,84,114,.28);
+    display: none; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    pointer-events: none; text-align: center; padding: 24px;
+  }
+  .chat-drop-overlay.show { display: flex; }
+  .chat-drop-title { font-family: var(--serif); font-size: 22px; font-weight: 700; color: var(--accent-hi); }
+  .chat-drop-sub { font-size: 13.5px; color: var(--text); max-width: 440px; }
+  .img-lightbox-box {
+    max-width: 90vw; max-height: 88vh; padding: 12px;
+    background: rgba(16, 12, 26, 0.96); border: 1px solid rgba(219,84,114,.6);
+    border-radius: 14px; display: flex; flex-direction: column; gap: 8px; align-items: center;
+  }
+  .img-lightbox-box img { max-width: 86vw; max-height: 78vh; border-radius: 8px; object-fit: contain; }
   @media (max-width: 1620px) {
     .chat-composer, .hist-card { margin-right: 120px; }
     #view-check, .detail, .soul-panel { padding-bottom: 130px; }
@@ -522,9 +595,10 @@ pub fn web_index_html() -> str {
     <section class="view chat-view" id="view-chat">
       <div class="chat-head">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
-          <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <strong id="chat-model-name" style="color:var(--accent)">Pick a model</strong>
-            <span id="chat-model-origin" style="color:var(--muted);font-size:13px;margin-left:8px;"></span>
+            <span id="chat-model-origin" style="color:var(--muted);font-size:13px;"></span>
+            <span class="cap-pill" id="chat-cap-pill" title="Supported file attachments"></span>
           </div>
           <input id="chat-title-input" class="chat-title-input" type="text" maxlength="80" placeholder="Name this chat..." title="Name or rename this chat session" />
         </div>
@@ -551,9 +625,19 @@ pub fn web_index_html() -> str {
         </div>
         <textarea class="chat-soul-editor" id="chat-soul-editor" placeholder="Fine-tune this chat's role, project context, character sheet, or rules in Markdown..."></textarea>
       </div>
+      <div class="chat-drop-overlay" id="chat-drop-overlay">
+        <div class="chat-drop-title">Drop files to attach</div>
+        <div class="chat-drop-sub" id="chat-drop-hint">Drop images (PNG, JPG, WebP, GIF) or documents (PDF, DOCX, ODT, TXT, MD, CSV, JSON, code) here.</div>
+      </div>
       <div class="chat-messages" id="chat-messages"></div>
+      <div class="chat-attach-tray" id="chat-attach-tray"></div>
       <div class="chat-composer">
-        <textarea id="chat-input" placeholder="Type your message and press Enter (Shift+Enter for new line)..."></textarea>
+        <input type="file" id="chat-file-input" multiple style="display:none" />
+        <button class="btn btn-attach" id="btn-attach" type="button" title="Attach image or document">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.212 3.02a1.753 1.753 0 0 0-2.478.003l-5.83 5.83a3.007 3.007 0 0 0-.88 2.127c0 .795.315 1.551.88 2.116.567.567 1.333.89 2.126.89.79 0 1.548-.321 2.116-.89l5.48-5.48a.75.75 0 0 1 1.061 1.06l-5.48 5.48a4.492 4.492 0 0 1-3.177 1.33c-1.2 0-2.345-.487-3.187-1.33a4.483 4.483 0 0 1-1.32-3.177c0-1.195.475-2.341 1.32-3.186l5.83-5.83a3.25 3.25 0 0 1 5.553 2.297c0 .863-.343 1.691-.953 2.301L7.439 12.39c-.375.377-.884.59-1.416.593a1.998 1.998 0 0 1-1.412-.593 1.992 1.992 0 0 1 0-2.828l5.485-5.485a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L5.671 10.622a.5.5 0 0 0 0 .707.498.498 0 0 0 .352.154.51.51 0 0 0 .356-.154l5.833-5.827a1.755 1.755 0 0 0 0-2.481Z"></path></svg>
+          <span>Attach</span>
+        </button>
+        <textarea id="chat-input" placeholder="Type your message, attach a file, or drag &amp; drop here (Shift+Enter for new line)..."></textarea>
         <button class="btn primary" id="btn-send">Send</button>
       </div>
     </section>
@@ -737,6 +821,17 @@ pub fn web_index_html() -> str {
   </div>
 </div>
 
+  <!-- Image Lightbox Modal -->
+  <div class="modal-backdrop" id="img-modal" role="dialog" aria-modal="true" aria-label="Image Preview">
+    <div class="img-lightbox-box">
+      <img id="img-modal-pic" src="" alt="Attached image preview" />
+      <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:10px;">
+        <span id="img-modal-caption" style="font-size:12.5px;color:var(--muted);"></span>
+        <button class="btn" id="btn-img-close" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
 <script>
 const state = {
   data: null,
@@ -752,6 +847,9 @@ const state = {
   chatSoulMd: '',
   chatSoulLoadSeq: 0,
   chatMessages: [],
+  pendingAttachments: [],
+  busyAttach: false,
+  dragDepth: 0,
   chatGen: 0,
   hfSearchSeq: 0,
   hfLoadedOnce: false,
@@ -1098,7 +1196,7 @@ function renderModels() {
         <span class="card-title">${esc(m.name)}</span>
         <span class="badge ${fitClass(m.fit)}">${esc(m.fit)}</span>
       </div>
-      <div class="card-meta">${esc(m.category)} · ${esc(m.origin_country)} · ${esc(m.size)} · ${m.context_k}K context · ${esc(m.run_mode)}</div>
+      <div class="card-meta">${esc(m.category)} · ${esc(m.origin_country)} · ${esc(m.size)} · ${m.context_k}K context · ${esc(m.run_mode)}${m.supports_vision ? ' · Vision + Docs' : ''}</div>
       <div class="card-sum">${esc(m.summary)}</div>
     </div>
   `;
@@ -1128,8 +1226,11 @@ function renderDetail() {
   if (!m) { d.innerHTML = `<p class="sec-text" style="color:var(--muted)">Select a model to see details.</p>`; return; }
   const isInstallingThis = state.busyInstall && state.installingModelId === m.id;
   d.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-      <span class="badge ${fitClass(m.fit)}">${esc(m.fit)}</span>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <span class="badge ${fitClass(m.fit)}">${esc(m.fit)}</span>
+        <span class="cap-pill ${m.supports_vision ? 'vision' : ''}" title="${m.supports_vision ? 'Supports attaching images and documents in Chat' : 'Supports attaching documents and code in Chat (text-only)'}">${m.supports_vision ? 'Vision + Docs' : 'Documents'}</span>
+      </div>
       <span style="font-size:12px;color:var(--muted);">${esc(m.params_label)} · ${esc(m.size)} · ${m.context_k}K</span>
     </div>
     <h2>${esc(m.name)}</h2>
@@ -1168,6 +1269,7 @@ function renderDetail() {
     state.chatTitle = '';
     state.chatPersona = modelDefaultPreset(m.id);
     state.chatMessages = [];
+    state.pendingAttachments = [];
     syncChatTitleInput();
     syncChatPersonaSelect();
     loadChatSoul(true);
@@ -1478,38 +1580,338 @@ function formatChatText(raw) {
   return out.join('');
 }
 
+const DOC_ACCEPT = '.pdf,.docx,.odt,.rtf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.toml,.ini,.conf,.cfg,.log,.tex,.org,.rst,.sql,.py,.rs,.c,.h,.cpp,.hpp,.cc,.go,.js,.jsx,.ts,.tsx,.css,.scss,.java,.kt,.rb,.php,.sh,.bash,.zsh,.fish,.blood,.lua,.zig,.nix,.diff,.patch';
+const IMG_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp';
+const IMG_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const BIN_DOC_EXT_RE = /\.(pdf|docx|odt|rtf)$/i;
+const TEXT_DOC_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|html?|ya?ml|toml|ini|conf|cfg|log|tex|org|rst|sql|py|rs|c|h|cpp|hpp|cc|go|jsx?|tsx?|css|scss|java|kt|rb|php|sh|bash|zsh|fish|blood|lua|zig|nix|env|diff|patch)$/i;
+
+function activeChatModel() {
+  return (state.data?.models || []).find(x => x.id === state.chatModelId) || null;
+}
+
+function activeModelSupportsVision() {
+  const m = activeChatModel();
+  return !!(m && m.supports_vision);
+}
+
+function formatFileBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+
+function updateChatCapabilityUi() {
+  const m = activeChatModel();
+  const vision = !!(m && m.supports_vision);
+  const pill = $('#chat-cap-pill');
+  if (pill) {
+    pill.textContent = vision ? 'Vision + Docs' : 'Documents';
+    pill.classList.toggle('vision', vision);
+    pill.title = vision
+      ? 'This model can view images (PNG, JPG, WebP, GIF) and read documents (PDF, DOCX, ODT, TXT, MD, CSV, JSON, code).'
+      : 'This model reads documents and code (PDF, DOCX, ODT, TXT, MD, CSV, JSON, code). Switch to a Vision model to attach images.';
+  }
+  const fi = $('#chat-file-input');
+  if (fi) fi.accept = vision ? `${IMG_ACCEPT},${DOC_ACCEPT}` : DOC_ACCEPT;
+  const btn = $('#btn-attach');
+  if (btn) {
+    btn.title = vision
+      ? 'Attach images or documents (or drag & drop anywhere in chat)'
+      : 'Attach documents or code (or drag & drop anywhere in chat)';
+  }
+  const hint = $('#chat-drop-hint');
+  if (hint) {
+    hint.textContent = vision
+      ? 'Drop images (PNG, JPG, WebP, GIF) or documents (PDF, DOCX, ODT, TXT, MD, CSV, JSON, code) here.'
+      : `Drop documents (PDF, DOCX, ODT, TXT, MD, CSV, JSON, code) here. ${m ? m.name : 'This model'} is text-only and cannot view images.`;
+  }
+  const inp = $('#chat-input');
+  if (inp) {
+    inp.placeholder = vision
+      ? 'Type your message, attach an image/document, paste a screenshot, or drag & drop here (Shift+Enter for new line)...'
+      : 'Type your message, attach a document, or drag & drop files here (Shift+Enter for new line)...';
+  }
+}
+
+function renderPendingAttachments() {
+  const tray = $('#chat-attach-tray');
+  if (!tray) return;
+  if (!state.pendingAttachments.length) {
+    tray.classList.remove('open');
+    tray.innerHTML = '';
+    return;
+  }
+  tray.classList.add('open');
+  tray.innerHTML = state.pendingAttachments.map((att, idx) => {
+    const thumb = att.kind === 'image' && (att.preview_url || att.data_b64)
+      ? `<img src="${esc(att.preview_url || `data:${att.mime || 'image/png'};base64,${att.data_b64}`)}" alt="${esc(att.name)}" />`
+      : `<span class="att-chip-icon" aria-hidden="true">DOC</span>`;
+    const meta = att.kind === 'image'
+      ? `Image · ${formatFileBytes(att.size_bytes)}`
+      : `${formatFileBytes(att.size_bytes)} · ${Math.max(1, Math.round((att.text || '').length / 1000))}k chars`;
+    return `
+      <div class="att-chip">
+        ${thumb}
+        <div class="att-chip-info">
+          <span class="att-chip-name" title="${esc(att.name)}">${esc(att.name)}</span>
+          <span class="att-chip-meta">${esc(meta)}</span>
+        </div>
+        <button class="att-remove" type="button" data-att-rm="${idx}" title="Remove attachment">&times;</button>
+      </div>
+    `;
+  }).join('');
+  $$('[data-att-rm]').forEach(btn => btn.addEventListener('click', () => {
+    const idx = parseInt(btn.dataset.attRm, 10);
+    if (!Number.isNaN(idx)) {
+      state.pendingAttachments.splice(idx, 1);
+      renderPendingAttachments();
+    }
+  }));
+}
+
+function readFileAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(new Error('Could not read file.'));
+    r.readAsDataURL(file);
+  });
+}
+
+function readFileAsText(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(new Error('Could not read file.'));
+    r.readAsText(file);
+  });
+}
+
+async function handleSelectedFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const m = activeChatModel();
+  const vision = !!(m && m.supports_vision);
+  const maxFiles = 6;
+  const maxBytes = 20 * 1024 * 1024;
+  state.busyAttach = true;
+  if ($('#btn-attach')) $('#btn-attach').disabled = true;
+
+  try {
+    for (const file of files) {
+      if (state.pendingAttachments.length >= maxFiles) {
+        $('#chat-status').textContent = `You can attach up to ${maxFiles} files per message.`;
+        break;
+      }
+      const name = file.name || 'attachment';
+      if (file.size === 0) {
+        $('#chat-status').textContent = `${name} is empty.`;
+        continue;
+      }
+      if (file.size > maxBytes) {
+        $('#chat-status').textContent = `${name} is over the 20 MB attachment limit.`;
+        continue;
+      }
+      const isImg = (file.type && file.type.startsWith('image/')) || IMG_EXT_RE.test(name);
+      if (isImg) {
+        if (!vision) {
+          const mname = m ? m.name : 'This model';
+          const warn = `${mname} doesn't support images — only documents/text. Switch to a Vision model (like Gemma 3 12B) to attach images.`;
+          $('#chat-status').textContent = warn;
+          setDaphne('idle', warn);
+          continue;
+        }
+        $('#chat-status').textContent = `Loading image ${name}...`;
+        const dataUrl = await readFileAsDataURL(file);
+        const comma = dataUrl.indexOf(',');
+        const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+        state.pendingAttachments.push({
+          name,
+          kind: 'image',
+          mime: file.type || 'image/png',
+          size_bytes: file.size,
+          data_b64: b64,
+          text: '',
+          saved_file: '',
+          preview_url: dataUrl
+        });
+        $('#chat-status').textContent = `Attached image: ${name}`;
+        renderPendingAttachments();
+        continue;
+      }
+      if (BIN_DOC_EXT_RE.test(name)) {
+        $('#chat-status').textContent = `Reading document ${name}...`;
+        setDaphne('thinking', `Reading ${name}...`);
+        const dataUrl = await readFileAsDataURL(file);
+        const comma = dataUrl.indexOf(',');
+        const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+        const res = await fetch('/api/attachments/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, data_b64: b64 })
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) {
+          $('#chat-status').textContent = out.error || out.message || `Could not read ${name}.`;
+          setDaphne('idle', '');
+          continue;
+        }
+        state.pendingAttachments.push({
+          name: out.name || name,
+          kind: 'document',
+          mime: out.mime || 'application/octet-stream',
+          size_bytes: out.size_bytes || file.size,
+          data_b64: '',
+          text: out.text || '',
+          saved_file: ''
+        });
+        $('#chat-status').textContent = out.truncated
+          ? `Attached ${name} (trimmed to fit context).`
+          : `Attached document: ${name}`;
+        setDaphne('idle', '');
+        renderPendingAttachments();
+        continue;
+      }
+      if (TEXT_DOC_EXT_RE.test(name) || (file.type && (file.type.startsWith('text/') || file.type === 'application/json' || file.type === 'application/xml'))) {
+        let txt = (await readFileAsText(file)).replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+        if (!txt) {
+          $('#chat-status').textContent = `${name} has no readable text.`;
+          continue;
+        }
+        let trunc = false;
+        if (txt.length > 100000) {
+          txt = txt.slice(0, 100000).trim() + '\n\n[Note: document truncated at 100,000 characters to fit the local model context window.]';
+          trunc = true;
+        }
+        state.pendingAttachments.push({
+          name,
+          kind: 'document',
+          mime: file.type || 'text/plain',
+          size_bytes: file.size,
+          data_b64: '',
+          text: txt,
+          saved_file: ''
+        });
+        $('#chat-status').textContent = trunc
+          ? `Attached ${name} (trimmed to fit context).`
+          : `Attached document: ${name}`;
+        renderPendingAttachments();
+        continue;
+      }
+      $('#chat-status').textContent = `Unsupported file type: ${name}. Attach images (PNG, JPG, WebP, GIF) or documents (PDF, DOCX, ODT, TXT, MD, CSV, JSON, code).`;
+    }
+  } catch (e) {
+    $('#chat-status').textContent = 'Could not read the selected file.';
+    setDaphne('idle', '');
+  } finally {
+    state.busyAttach = false;
+    if ($('#btn-attach')) $('#btn-attach').disabled = false;
+    renderPendingAttachments();
+  }
+}
+
+function openImgModal(src, caption) {
+  if (!src) return;
+  $('#img-modal-pic').src = src;
+  $('#img-modal-caption').textContent = caption || '';
+  $('#img-modal').classList.add('open');
+}
+
+function closeImgModal() {
+  $('#img-modal')?.classList.remove('open');
+}
+
+function renderMessageAttachmentsHtml(atts) {
+  if (!Array.isArray(atts) || !atts.length) return '';
+  const items = atts.map(att => {
+    if (att.kind === 'image') {
+      const src = att.preview_url
+        || (att.data_b64 ? `data:${att.mime || 'image/png'};base64,${att.data_b64}` : '')
+        || (att.saved_file ? `/api/attachments/${encodeURIComponent(att.saved_file)}` : '');
+      if (src) {
+        return `<img class="msg-att-img" src="${esc(src)}" alt="${esc(att.name || 'image')}" data-zoom-name="${esc(att.name || 'image')}" title="Click to enlarge ${esc(att.name || 'image')}" />`;
+      }
+      return `<span class="msg-att-doc">IMG · ${esc(att.name || 'image')}</span>`;
+    }
+    const sz = att.size_bytes ? ` · ${formatFileBytes(att.size_bytes)}` : '';
+    return `<span class="msg-att-doc" title="${esc(att.name || 'document')}">DOC · ${esc(att.name || 'document')}${esc(sz)}</span>`;
+  }).join('');
+  return `<div class="msg-atts">${items}</div>`;
+}
+
 function renderChat() {
-  const m = (state.data?.models || []).find(x => x.id === state.chatModelId);
+  const m = activeChatModel();
   const displayName = m ? m.name : (state.chatModelId || 'Model');
   $('#chat-model-name').textContent = m ? m.name : (state.chatModelId || 'Pick a model');
   $('#chat-model-origin').textContent = m ? `${m.creator} (${m.origin_country})` : '';
+  updateChatCapabilityUi();
+  renderPendingAttachments();
   const sendBtn = $('#btn-send');
   if (sendBtn) sendBtn.disabled = state.busyChat;
   const box = $('#chat-messages');
   if (!state.chatMessages.length) {
-    box.innerHTML = `<div style="color:var(--muted);font-size:14px;">Ready to chat with <strong style="color:var(--accent)">${esc(m ? m.name : (state.chatModelId || 'your local model'))}</strong>! Everything runs privately on your computer and auto-saves to Saved Chats.</div>`;
+    const capTip = m && m.supports_vision
+      ? 'You can attach or drag-and-drop images and documents (PDF, DOCX, TXT, code) right into this chat.'
+      : 'You can attach or drag-and-drop documents (PDF, DOCX, TXT, code) right into this chat.';
+    box.innerHTML = `<div style="color:var(--muted);font-size:14px;">Ready to chat with <strong style="color:var(--accent)">${esc(m ? m.name : (state.chatModelId || 'your local model'))}</strong>! ${esc(capTip)} Everything runs privately on your computer and auto-saves to Saved Chats.</div>`;
     return;
   }
   box.innerHTML = state.chatMessages.map(msg => `
     <div class="msg ${msg.role === 'user' ? 'user' : 'assistant'}">
       <div class="msg-who">${msg.role === 'user' ? 'You' : esc(displayName)}</div>
-      <div class="msg-body">${formatChatText(msg.content)}</div>
+      ${renderMessageAttachmentsHtml(msg.attachments)}
+      ${msg.content ? `<div class="msg-body">${formatChatText(msg.content)}</div>` : ''}
     </div>
   `).join('') + (state.busyChat ? `<div class="msg assistant"><div class="msg-who">${esc(displayName)}</div><div class="msg-body" style="color:var(--muted);font-style:italic;">Pondering...</div></div>` : '');
   box.scrollTop = box.scrollHeight;
 }
 
 async function sendChat() {
-  if (state.busyChat || !state.chatModelId) return;
+  if (state.busyChat || state.busyAttach || !state.chatModelId) return;
   const text = $('#chat-input').value.trim();
-  if (!text) return;
+  const atts = state.pendingAttachments.slice();
+  if (!text && !atts.length) return;
+  const hasImg = atts.some(a => a.kind === 'image');
+  if (hasImg && !activeModelSupportsVision()) {
+    const m = activeChatModel();
+    $('#chat-status').textContent = `${m ? m.name : 'This model'} doesn't support images — remove the image or switch to a Vision model.`;
+    return;
+  }
   const gen = state.chatGen;
   $('#chat-input').value = '';
-  state.chatMessages.push({ role: 'user', content: text });
+  state.pendingAttachments = [];
+  const wireAtts = atts.map(a => ({
+    name: a.name,
+    kind: a.kind,
+    mime: a.mime || '',
+    size_bytes: a.size_bytes || 0,
+    data_b64: a.kind === 'image' ? (a.data_b64 || '') : '',
+    text: a.kind === 'document' ? (a.text || '') : '',
+    saved_file: a.saved_file || ''
+  }));
+  state.chatMessages.push({ role: 'user', content: text, attachments: atts });
   state.busyChat = true;
   $('#chat-status').textContent = 'Pondering...';
-  setDaphne('thinking', 'Pondering your question...');
+  setDaphne('thinking', hasImg ? 'Inspecting your image...' : atts.length ? 'Reading your document...' : 'Pondering your question...');
   renderChat();
+
+  const wireMessages = state.chatMessages.map((msg, idx) => ({
+    role: msg.role,
+    content: msg.content,
+    attachments: idx === state.chatMessages.length - 1
+      ? wireAtts
+      : (msg.attachments || []).map(a => ({
+          name: a.name,
+          kind: a.kind,
+          mime: a.mime || '',
+          size_bytes: a.size_bytes || 0,
+          data_b64: a.kind === 'image' ? (a.data_b64 || '') : '',
+          text: a.kind === 'document' ? (a.text || '') : '',
+          saved_file: a.saved_file || ''
+        }))
+  }));
 
   try {
     const res = await fetch('/api/chat', {
@@ -1518,7 +1920,7 @@ async function sendChat() {
       body: JSON.stringify({
         session_id: state.chatSessionId,
         model_id: state.chatModelId,
-        messages: state.chatMessages,
+        messages: wireMessages,
         persona: state.chatPersona || modelDefaultPreset(state.chatModelId),
         soul_override: !!state.chatSoulOverride,
         soul_md: state.chatSoulMd || '',
@@ -1534,6 +1936,7 @@ async function sendChat() {
     if (!res.ok) {
       state.chatMessages.pop();
       if (!$('#chat-input').value.trim()) $('#chat-input').value = text;
+      if (!state.pendingAttachments.length && atts.length) state.pendingAttachments = atts;
       $('#chat-status').textContent = out.message || out.error || 'Ollama returned an error.';
       state.busyChat = false;
       setDaphne('idle', 'Ollama could not reply — make sure this model is installed.');
@@ -1544,7 +1947,11 @@ async function sendChat() {
       state.chatTitle = out.title;
       syncChatTitleInput();
     }
-    state.chatMessages.push({ role: 'assistant', content: out.reply || 'No reply received.' });
+    if (Array.isArray(out.messages) && out.messages.length) {
+      state.chatMessages = out.messages;
+    } else {
+      state.chatMessages.push({ role: 'assistant', content: out.reply || 'No reply received.', attachments: [] });
+    }
     $('#chat-status').textContent = out.saved_ok ? 'Saved.' : 'Could not save chat.';
     state.busyChat = false;
     setDaphne('idle', '');
@@ -1552,6 +1959,7 @@ async function sendChat() {
     if (gen !== state.chatGen) return;
     state.chatMessages.pop();
     if (!$('#chat-input').value.trim()) $('#chat-input').value = text;
+    if (!state.pendingAttachments.length && atts.length) state.pendingAttachments = atts;
     $('#chat-status').textContent = 'Could not reach Dhampir server.';
     state.busyChat = false;
     setDaphne('idle', 'Oops, lost connection to the server.');
@@ -1564,7 +1972,65 @@ async function sendChat() {
 }
 
 $('#btn-send').addEventListener('click', sendChat);
+if ($('#btn-attach') && $('#chat-file-input')) {
+  $('#btn-attach').addEventListener('click', () => $('#chat-file-input').click());
+  $('#chat-file-input').addEventListener('change', (e) => {
+    handleSelectedFiles(e.target.files);
+    e.target.value = '';
+  });
+}
+if ($('#btn-img-close')) $('#btn-img-close').addEventListener('click', closeImgModal);
+if ($('#img-modal')) $('#img-modal').addEventListener('click', (e) => {
+  if (e.target === $('#img-modal')) closeImgModal();
+});
+const chatViewEl = $('#view-chat');
+const dropOverlayEl = $('#chat-drop-overlay');
+if (chatViewEl && dropOverlayEl) {
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  chatViewEl.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    state.dragDepth++;
+    dropOverlayEl.classList.add('show');
+  });
+  chatViewEl.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  chatViewEl.addEventListener('dragleave', (e) => {
+    if (!hasFiles(e)) return;
+    state.dragDepth = Math.max(0, state.dragDepth - 1);
+    if (state.dragDepth === 0) dropOverlayEl.classList.remove('show');
+  });
+  chatViewEl.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    state.dragDepth = 0;
+    dropOverlayEl.classList.remove('show');
+    handleSelectedFiles(e.dataTransfer.files);
+  });
+  window.addEventListener('dragover', (e) => {
+    if ($('#view-chat').classList.contains('active') && hasFiles(e)) e.preventDefault();
+  });
+  window.addEventListener('drop', (e) => {
+    if ($('#view-chat').classList.contains('active') && hasFiles(e)) e.preventDefault();
+  });
+}
+$('#chat-input').addEventListener('paste', (e) => {
+  const items = Array.from(e.clipboardData?.items || []);
+  const pastedFiles = items.filter(it => it.kind === 'file').map(it => it.getAsFile()).filter(Boolean);
+  if (pastedFiles.length) {
+    e.preventDefault();
+    handleSelectedFiles(pastedFiles);
+  }
+});
 $('#chat-messages').addEventListener('click', async (e) => {
+  const img = e.target.closest('.msg-att-img');
+  if (img) {
+    openImgModal(img.src, img.dataset.zoomName || img.alt || 'Image');
+    return;
+  }
   const btn = e.target.closest('.gh-copy-btn');
   if (!btn) return;
   const block = btn.closest('.gh-code');
@@ -1594,6 +2060,7 @@ $('#btn-new-chat').addEventListener('click', () => {
   state.chatTitle = '';
   state.chatPersona = modelDefaultPreset(state.chatModelId);
   state.chatMessages = [];
+  state.pendingAttachments = [];
   syncChatTitleInput();
   syncChatPersonaSelect();
   loadChatSoul(true);
@@ -1846,7 +2313,12 @@ function renderHistory() {
     state.chatTitle = s.title || '';
     state.chatModelId = s.model_id;
     state.chatPersona = s.persona || modelDefaultPreset(s.model_id);
-    state.chatMessages = s.messages.map(m => ({ role: m.role, content: m.content }));
+    state.chatMessages = s.messages.map(m => ({
+      role: m.role,
+      content: m.content,
+      attachments: Array.isArray(m.attachments) ? m.attachments.map(a => ({ ...a })) : []
+    }));
+    state.pendingAttachments = [];
     syncChatTitleInput();
     syncChatPersonaSelect();
     loadChatSoul(true);
@@ -1939,7 +2411,8 @@ $('#confirm-modal').addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (pendingConfirm !== null) closeDeleteModal();
+    if ($('#img-modal')?.classList.contains('open')) closeImgModal();
+    else if (pendingConfirm !== null) closeDeleteModal();
     else if (pendingRenameId !== null) closeRenameModal();
     else if ($('#setup-modal')?.classList.contains('open')) closeSetupModal();
   }

@@ -41,6 +41,7 @@ pub struct WebModel {
     huggingface_id: str,
     huggingface_url: str,
     installed: bool,
+    supports_vision: bool,
     default_persona: str,
     has_persona_override: bool,
 }
@@ -73,7 +74,26 @@ pub struct WebChatResp {
     title: str,
     reply: str,
     saved_ok: bool,
+    messages: std.Vec<ChatMessage>,
     sessions: std.Vec<ChatSession>,
+}
+
+@derive(std.Json)
+pub struct WebExtractAttachmentReq {
+    name: str,
+    data_b64: str,
+}
+
+@derive(std.Json)
+pub struct WebExtractAttachmentResp {
+    ok: bool,
+    name: str,
+    kind: str,
+    mime: str,
+    size_bytes: u64,
+    text: str,
+    truncated: bool,
+    error: str,
 }
 
 @derive(std.Json)
@@ -132,11 +152,14 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
     let hw = HardwareProbe.probe()
     let bs = detect_backends()
     let installed_tags = detect_installed_models()
+    let ollama_up = is_ollama_running()
     let recs = recommend_models(hw, all_models_with_installed(installed_tags))
     let data_dir = dhampir_data_dir()
     let models = std.Vec.new<WebModel>()
     for r in recs {
         let m = r.model
+        let is_inst = is_model_installed(m, installed_tags)
+        let vision = model_supports_vision(m, is_inst, ollama_up)
         models.push(WebModel {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -156,7 +179,8 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
             lmstudio_id: m.lmstudio_id.clone(),
             huggingface_id: m.huggingface_id.clone(),
             huggingface_url: huggingface_url(m),
-            installed: is_model_installed(m, installed_tags),
+            installed: is_inst,
+            supports_vision: vision,
             default_persona: load_effective_model_persona(data_dir, m.id),
             has_persona_override: has_model_persona_override(data_dir, m.id),
         })
@@ -442,6 +466,8 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
         b.add(http.Method.Get, "/dhampir", 13u32)?
         b.add(http.Method.Post, "/api/models/delete", 14u32)?
         b.add(http.Method.Post, "/api/sessions/rename", 15u32)?
+        b.add(http.Method.Post, "/api/attachments/extract", 16u32)?
+        b.add(http.Method.Get, "/api/attachments/{file}", 17u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -470,25 +496,56 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             let clean_msgs = std.Vec.new<ChatMessage>()
             for msg in body.messages {
                 if msg.role == "user" || msg.role == "assistant" {
-                    clean_msgs.push(ChatMessage { role: msg.role.clone(), content: msg.content.clone() })
+                    let clean_atts = std.Vec.new<ChatAttachment>()
+                    for att in msg.attachments {
+                        if att.kind == "image" || att.kind == "document" {
+                            let safe_sf = if is_safe_attachment_filename(att.saved_file) { att.saved_file.clone() } else { "" }
+                            clean_atts.push(ChatAttachment {
+                                name: model_name_tail(att.name.trim()),
+                                kind: att.kind.clone(),
+                                mime: att.mime.clone(),
+                                size_bytes: att.size_bytes,
+                                data_b64: if att.kind == "image" { strip_data_url_prefix(att.data_b64) } else { "" },
+                                text: if att.kind == "document" { att.text.clone() } else { "" },
+                                saved_file: safe_sf,
+                            })
+                        }
+                    }
+                    clean_msgs.push(ChatMessage {
+                        role: msg.role.clone(),
+                        content: msg.content.clone(),
+                        attachments: clean_atts,
+                    })
                 }
             }
             if clean_msgs.is_empty() {
                 return http.Response.error_json(400u16, "invalid_messages", "Messages must have user or assistant roles.")
             }
-            let (model_id, ollama_tag) = match find_model(body.model_id) {
-                .Some(found) => (found.id, found.ollama_tag),
+            let (model_id, ollama_tag, display_name, vision_ok) = match find_model(body.model_id) {
+                .Some(found) => {
+                    let v = model_supports_vision(found, true, is_ollama_running())
+                    (found.id, found.ollama_tag, found.name, v)
+                },
                 .None => {
                     let raw_id = body.model_id.trim()
                     if is_safe_ollama_tag(raw_id) {
-                        (raw_id.clone(), raw_id)
+                        let dname = clean_local_display_name(raw_id)
+                        let v = match detect_ollama_model_vision(raw_id) {
+                            .Some(b) => b,
+                            .None => model_supports_vision_heuristic(raw_id, raw_id, dname),
+                        }
+                        (raw_id.clone(), raw_id, dname, v)
                     } else {
                         return http.Response.error_json(404u16, "not_found", "Model not found.")
                     }
                 },
             }
+            if history_has_images(clean_msgs) && !vision_ok {
+                return http.Response.error_json(400u16, "vision_not_supported", "$display_name doesn't support images — only documents/text. Switch to a Vision model (like Gemma 3 12B) to attach images.")
+            }
             let data_dir = dhampir_data_dir()
             let cdir = chats_dir()
+            let att_dir = attachments_dir()
             let chosen_persona = match find_persona_preset(body.persona) {
                 .Some(p) => p.id,
                 .None => load_effective_chat_persona(data_dir, cdir, model_id, body.session_id),
@@ -499,12 +556,9 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 load_effective_chat_soul(data_dir, model_id, body.session_id)
             }
             let sys_prompt = build_system_prompt(chosen_persona, soul)
-            let messages_with_sys = apply_system_prompt(clean_msgs, sys_prompt)
+            let hydrated_msgs = rehydrate_attachments_for_ollama(att_dir, clean_msgs)
+            let messages_with_sys = apply_system_prompt(hydrated_msgs, sys_prompt)
             let (ok, reply) = ollama_chat_reply_result(ollama_tag, messages_with_sys)
-            let display_name = match find_model(model_id) {
-                .Some(m) => m.name,
-                .None => clean_local_display_name(model_id),
-            }
             if !ok {
                 send_desktop_notification("Dhampir needs your attention", reply, true, true)
                 return http.Response.error_json(502u16, "ollama_error", reply)
@@ -515,7 +569,8 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             } else {
                 make_session_id(ts, clean_msgs.len(), model_id)
             }
-            let full = clone_chat_history(clean_msgs)
+            let persisted_msgs = persist_session_attachments(att_dir, sid, clean_msgs)
+            let full = clone_chat_history(persisted_msgs)
             full.push(ChatMessage { role: "assistant", content: reply.clone() })
             let dir = chats_dir()
             let req_title = sanitize_custom_title(body.title)
@@ -534,7 +589,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 model_id: model_id.clone(),
                 title: eff_title.clone(),
                 updated_at: ts,
-                messages: full,
+                messages: clone_chat_history(full),
                 persona: chosen_persona,
             }
             let saved_ok = save_session(dir, sess)
@@ -548,6 +603,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 title: eff_title,
                 reply,
                 saved_ok,
+                messages: full,
                 sessions,
             })
         }
@@ -590,6 +646,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             let ok = delete_session(dir, body.id)
             if ok {
                 let _ = clear_chat_soul(dhampir_data_dir(), body.id)
+                delete_session_attachments(attachments_dir(), body.id)
             }
             let sessions = load_sessions(dir)
             return http.Response.json(200u16, WebDeleteResp { ok, sessions })
@@ -870,6 +927,68 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             let status: u16 = if ok { 200u16 } else { 404u16 }
             return http.Response.json(status, WebRenameResp { ok, title: clean_title, sessions })
         }
+        if rid == 16u32 {
+            if check_post_csrf(req) is .Some(deny) { return deny }
+            let body = try { req.json<WebExtractAttachmentReq>()? } catch {
+                http.Answered { answer } => return answer,
+            }
+            let clean_name = model_name_tail(body.name.trim())
+            if clean_name.is_empty() {
+                return http.Response.json(400u16, WebExtractAttachmentResp {
+                    ok: false, name: "", kind: "", mime: "", size_bytes: 0u64, text: "", truncated: false,
+                    error: "Missing filename.",
+                })
+            }
+            let (kind, mime) = classify_attachment_filename(clean_name)
+            if kind != "document" {
+                return http.Response.json(400u16, WebExtractAttachmentResp {
+                    ok: false, name: clean_name, kind: kind, mime: mime, size_bytes: 0u64, text: "", truncated: false,
+                    error: "Unsupported document type. Supported documents: PDF, DOCX, ODT, RTF, TXT, MD, CSV, JSON, XML, HTML, YAML, and source code.",
+                })
+            }
+            let clean_b64 = strip_data_url_prefix(body.data_b64)
+            let raw = try {
+                std.enc.base64_decode_vec_with(std.bytes.of_str(clean_b64).view_of(), std.enc.Base64.Standard, std.enc.Base64Mode.Lenient)?
+            } catch {
+                std.Malformed { .. } => return http.Response.json(400u16, WebExtractAttachmentResp {
+                    ok: false, name: clean_name, kind: kind, mime: mime, size_bytes: 0u64, text: "", truncated: false,
+                    error: "Could not decode uploaded document.",
+                }),
+            }
+            let sz = raw.len()
+            let (ok, text_or_err, trunc) = extract_document_text_from_bytes(clean_name, raw)
+            if !ok {
+                return http.Response.json(400u16, WebExtractAttachmentResp {
+                    ok: false, name: clean_name, kind: kind, mime: mime, size_bytes: sz, text: "", truncated: false,
+                    error: text_or_err,
+                })
+            }
+            return http.Response.json(200u16, WebExtractAttachmentResp {
+                ok: true,
+                name: clean_name,
+                kind: kind,
+                mime: mime,
+                size_bytes: sz,
+                text: text_or_err,
+                truncated: trunc,
+                error: "",
+            })
+        }
+        if rid == 17u32 {
+            let file = match req.param(0u64) {
+                .Some(f) => f,
+                .None => return http.Response.status_json(404u16),
+            }
+            let ct = match attachment_mime_for_saved_file(file) {
+                .Some(t) => t,
+                .None => return http.Response.status_json(404u16),
+            }
+            let full_path = "${attachments_dir()}/$file"
+            let bytes = try { std.sys.Fs.read(full_path)? } catch {
+                std.sys.IoError { .. } => return http.Response.status_json(404u16),
+            }
+            return http.Response.bytes(200u16, move bytes).with_content_type(ct)
+        }
         http.Response.status_json(404u16)
     }
 }
@@ -1033,6 +1152,9 @@ pub fn run_web(port: u16, open_browser: bool) -> u8 needs { HardwareProbe, std.s
     provide { DhampirWeb } {
         let opts = http.ServeOptions {
             addr: http.LOOPBACK,
+            config: http.Config {
+                max_body: 33554432u64,
+            },
         }
         let ok = try {
             http.serve_with(port, opts, |_now: u64| http.TickAction.Continue)?

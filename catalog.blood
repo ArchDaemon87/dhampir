@@ -106,6 +106,37 @@ pub fn huggingface_url(m: ModelSpec) -> str {
     "https://huggingface.co/${m.huggingface_id}"
 }
 
+// Heuristic check for multimodal / vision-capable models when Ollama /api/show
+// isn't queried (e.g. uninstalled catalog models or offline checks).
+pub fn model_supports_vision_heuristic(id: str, ollama_tag: str, name: str) -> bool {
+    let s = to_ascii_lower("$id $ollama_tag $name")
+    // Gemma 3 (4B/12B/27B) is multimodal; Gemma 3 1B is text-only.
+    if (s.contains("gemma3") || s.contains("gemma-3") || s.contains("gemma 3")) && !s.contains("1b") {
+        return true
+    }
+    if s.contains("gemma4") || s.contains("gemma-4") || s.contains("gemma 4") {
+        return true
+    }
+    if s.contains("ministral-3") || s.contains("ministral3") || s.contains("ministral 3") {
+        return true
+    }
+    if s.contains("mistral-small3.1") || s.contains("mistral-small-3.1")
+        || s.contains("mistral-small3.2") || s.contains("mistral-small-3.2") {
+        return true
+    }
+    if s.contains("llava") || s.contains("bakllava") || s.contains("moondream")
+        || s.contains("minicpm-v") || s.contains("pixtral") || s.contains("internvl")
+        || s.contains("molmo") || s.contains("cogvlm") || s.contains("smolvlm")
+        || s.contains("vision") || s.contains("multimodal")
+        || s.contains("qwen2-vl") || s.contains("qwen2.5-vl") || s.contains("qwen2.5vl")
+        || s.contains("qwen3-vl") || s.contains("qwen3vl") || s.contains("qwen3.5")
+        || s.contains("qwen4") || s.contains("qwen 4") || s.contains("yi-vl")
+        || s.contains("-vl-") || s.contains("-vl:") || s.ends_with("-vl") {
+        return true
+    }
+    false
+}
+
 pub fn format_gb_x10(gb_x10: u64) -> str {
     let whole = gb_x10 / 10u64
     let frac = gb_x10 % 10u64

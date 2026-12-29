@@ -1430,6 +1430,114 @@ pub fn run_install(b: Backend, m: ModelSpec) -> bool needs { std.sys.Process, st
 pub struct ChatMessage {
     role: str,
     content: str,
+    attachments: std.Vec<ChatAttachment> = std.Vec.new<ChatAttachment>(),
+}
+
+// Parses Ollama's POST /api/show JSON response to detect native vision support.
+// Checks the authoritative `capabilities` array first, then falls back to `projector_info`.
+pub fn parse_ollama_show_vision(body: str) -> std.Option<bool> {
+    if find_json_value_start(body, "capabilities", 0u64) is .Some(pos) {
+        let n = body.len()
+        if pos < n && body.byte(pos) == 91u8 { // '['
+            let i = pos + 1u64
+            let in_str = false
+            let esc = false
+            while i < n {
+                let b = body.byte(i)
+                if in_str {
+                    if esc {
+                        esc = false
+                    } else if b == 92u8 {
+                        esc = true
+                    } else if b == 34u8 {
+                        in_str = false
+                    }
+                    i = i + 1u64
+                    continue
+                }
+                if b == 93u8 { // ']'
+                    return .Some(false)
+                }
+                if b == 34u8 {
+                    if read_json_string_at(body, i) is .Some(cap) {
+                        if to_ascii_lower(cap) == "vision" {
+                            return .Some(true)
+                        }
+                    }
+                    in_str = true
+                }
+                i = i + 1u64
+            }
+            return .Some(false)
+        }
+    }
+    let lo = to_ascii_lower(body)
+    if lo.contains("\"projector_info\"") || lo.contains("\"clip.") || lo.contains("\"vision.") {
+        return .Some(true)
+    }
+    .None
+}
+
+// Queries Ollama's local POST /api/show for a single model's vision capability.
+pub fn detect_ollama_model_vision(tag: str) -> std.Option<bool> needs { std.sys.Net } {
+    let clean = tag.trim()
+    if clean.is_empty() {
+        return .None
+    }
+    let timeout = std.os.Timespec { sec: 1i64, nsec: 0i64 }
+    let fd = try { std.sys.Net.connect(ollama_addr(), .Some(timeout))? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    defer std.sys.Net.close_quiet(move fd)
+
+    let payload = "{\"name\":\"${json_escape(clean)}\"}"
+    let req = "POST /api/show HTTP/1.0\r\nHost: 127.0.0.1:11434\r\nContent-Type: application/json\r\nContent-Length: ${payload.len()}\r\nConnection: close\r\n\r\n$payload"
+    let sent = try {
+        std.sys.Net.send(fd, req)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !sent {
+        return .None
+    }
+    let chunk = std.bytes.Bytes.with_capacity(4096u64)
+    let resp = std.bytes.Bytes.new()
+    let max_bytes: u64 = 524288u64 // 512 KB cap
+    loop {
+        chunk.clear()
+        let n = try {
+            std.sys.Net.recv_upto(fd, mut chunk, 4096u64)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0u64 { break }
+        if resp.len() + n > max_bytes { break }
+        resp.push_bytes(chunk.view_of())
+    }
+    let (headers, body_bytes) = match split_http_headers_bytes(resp) {
+        .Some(pair) => pair,
+        .None => return .None,
+    }
+    if !headers.is_empty() && !http_status_is_ok(headers) {
+        return .None
+    }
+    let decoded = if is_chunked_headers(headers) {
+        decode_chunked_bytes(body_bytes)
+    } else {
+        body_bytes
+    }
+    let body = std.text.from_utf8_lossy(decoded.view_of())
+    parse_ollama_show_vision(body)
+}
+
+pub fn model_supports_vision(m: ModelSpec, installed: bool, ollama_up: bool) -> bool needs { std.sys.Net } {
+    if installed && ollama_up {
+        if detect_ollama_model_vision(m.ollama_tag) is .Some(v) {
+            return v
+        }
+    }
+    model_supports_vision_heuristic(m.id, m.ollama_tag, m.name)
 }
 
 pub fn json_escape(s: str) -> str {
@@ -1507,11 +1615,34 @@ fn build_ollama_chat_payload(tag: str, history: std.Vec<ChatMessage>) -> str {
         if i > 0u64 {
             out.push_str(",")
         }
+        let eff_content = format_message_content_for_ollama(msg)
         out.push_str("{\"role\":\"")
         out.push_str(json_escape(msg.role))
         out.push_str("\",\"content\":\"")
-        out.push_str(json_escape(msg.content))
-        out.push_str("\"}")
+        out.push_str(json_escape(eff_content))
+        out.push_str("\"")
+        // Include Ollama native `images` base64 array only when image attachments exist
+        let img_count: u64 = 0u64
+        for att in msg.attachments {
+            if att.kind == "image" {
+                let b64 = strip_data_url_prefix(att.data_b64)
+                if !b64.is_empty() {
+                    if img_count == 0u64 {
+                        out.push_str(",\"images\":[")
+                    } else {
+                        out.push_str(",")
+                    }
+                    out.push_str("\"")
+                    out.push_str(json_escape(b64))
+                    out.push_str("\"")
+                    img_count = img_count + 1u64
+                }
+            }
+        }
+        if img_count > 0u64 {
+            out.push_str("]")
+        }
+        out.push_str("}")
         i = i + 1u64
     }
     out.push_str("]}")

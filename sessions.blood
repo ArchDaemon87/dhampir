@@ -16,6 +16,7 @@ pub fn clone_chat_history(hist: std.Vec<ChatMessage>) -> std.Vec<ChatMessage> {
         out.push(ChatMessage {
             role: msg.role.clone(),
             content: msg.content.clone(),
+            attachments: clone_attachments(msg.attachments),
         })
     }
     out
@@ -98,6 +99,17 @@ pub fn make_session_title(messages: std.Vec<ChatMessage>, fallback_model: str) -
                 let cut = clean.floor_char_boundary(39u64)
                 let prefix = clean[0u64..cut].trim()
                 return "$prefix..."
+            }
+            if !msg.attachments.is_empty() {
+                let first_name = collapse_spaces(msg.attachments[0].name)
+                if !first_name.is_empty() {
+                    let cand = "About $first_name"
+                    if cand.len() <= 42u64 {
+                        return cand
+                    }
+                    let cut = cand.floor_char_boundary(39u64)
+                    return "${cand[0u64..cut].trim()}..."
+                }
             }
         }
     }

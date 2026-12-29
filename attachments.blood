@@ -1,0 +1,538 @@
+namespace dhampir
+
+@derive(std.Json, std.Eq)
+pub struct ChatAttachment {
+    name: str,
+    kind: str,
+    mime: str = "",
+    size_bytes: u64 = 0u64,
+    data_b64: str = "",
+    text: str = "",
+    saved_file: str = "",
+}
+
+pub fn clone_attachment(a: ChatAttachment) -> ChatAttachment {
+    ChatAttachment {
+        name: a.name.clone(),
+        kind: a.kind.clone(),
+        mime: a.mime.clone(),
+        size_bytes: a.size_bytes,
+        data_b64: a.data_b64.clone(),
+        text: a.text.clone(),
+        saved_file: a.saved_file.clone(),
+    }
+}
+
+pub fn clone_attachments(list: std.Vec<ChatAttachment>) -> std.Vec<ChatAttachment> {
+    let out = std.Vec.new<ChatAttachment>()
+    for a in list {
+        out.push(clone_attachment(a))
+    }
+    out
+}
+
+pub fn attachments_dir() -> str needs { std.sys.Env } {
+    "${dhampir_data_dir()}/attachments"
+}
+
+fn filename_ext_lower(filename: str) -> str {
+    let base = model_name_tail(filename.trim())
+    let n = base.len()
+    let i = n
+    while i > 0u64 {
+        i = i - 1u64
+        if base.byte(i) == 46u8 { // '.'
+            if i + 1u64 < n {
+                return to_ascii_lower(base[i + 1u64..n].clone())
+            }
+            return ""
+        }
+    }
+    ""
+}
+
+// Classifies an attachment filename into (kind, mime).
+// Returns ("", "") if the extension is not a supported image or document.
+pub fn classify_attachment_filename(filename: str) -> (str, str) {
+    let ext = filename_ext_lower(filename)
+    if ext == "png" { return ("image", "image/png") }
+    if ext == "jpg" || ext == "jpeg" { return ("image", "image/jpeg") }
+    if ext == "webp" { return ("image", "image/webp") }
+    if ext == "gif" { return ("image", "image/gif") }
+    if ext == "bmp" { return ("image", "image/bmp") }
+
+    if ext == "pdf" { return ("document", "application/pdf") }
+    if ext == "docx" { return ("document", "application/vnd.openxmlformats-officedocument.wordprocessingml.document") }
+    if ext == "odt" { return ("document", "application/vnd.oasis.opendocument.text") }
+    if ext == "rtf" { return ("document", "application/rtf") }
+
+    if ext == "txt" || ext == "md" || ext == "markdown" || ext == "csv" || ext == "tsv"
+        || ext == "json" || ext == "jsonl" || ext == "xml" || ext == "html" || ext == "htm"
+        || ext == "yaml" || ext == "yml" || ext == "toml" || ext == "ini" || ext == "conf"
+        || ext == "cfg" || ext == "log" || ext == "tex" || ext == "org" || ext == "rst"
+        || ext == "sql" || ext == "py" || ext == "rs" || ext == "c" || ext == "h"
+        || ext == "cpp" || ext == "hpp" || ext == "cc" || ext == "go" || ext == "js"
+        || ext == "jsx" || ext == "ts" || ext == "tsx" || ext == "css" || ext == "scss"
+        || ext == "java" || ext == "kt" || ext == "rb" || ext == "php" || ext == "sh"
+        || ext == "bash" || ext == "zsh" || ext == "fish" || ext == "blood" || ext == "lua"
+        || ext == "zig" || ext == "nix" || ext == "env" || ext == "diff" || ext == "patch" {
+        return ("document", "text/plain")
+    }
+    ("", "")
+}
+
+pub fn is_safe_attachment_filename(name: str) -> bool {
+    let n = name.len()
+    if n == 0u64 || n > 160u64 {
+        return false
+    }
+    if name.byte(0u64) == 46u8 || name.contains("..") {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b = name.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 95u8 || b == 46u8
+        if !ok {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn attachment_mime_for_saved_file(name: str) -> std.Option<str> {
+    if !is_safe_attachment_filename(name) {
+        return .None
+    }
+    let ext = filename_ext_lower(name)
+    if ext == "png" { return .Some("image/png") }
+    if ext == "jpg" || ext == "jpeg" { return .Some("image/jpeg") }
+    if ext == "webp" { return .Some("image/webp") }
+    if ext == "gif" { return .Some("image/gif") }
+    if ext == "bmp" { return .Some("image/bmp") }
+    .None
+}
+
+fn image_ext_for_attachment(mime: str, fallback_name: str) -> str {
+    let m = to_ascii_lower(mime.trim())
+    if m == "image/png" { return "png" }
+    if m == "image/jpeg" || m == "image/jpg" { return "jpg" }
+    if m == "image/webp" { return "webp" }
+    if m == "image/gif" { return "gif" }
+    if m == "image/bmp" { return "bmp" }
+    let ext = filename_ext_lower(fallback_name)
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "gif" || ext == "bmp" {
+        return ext
+    }
+    "png"
+}
+
+pub fn strip_data_url_prefix(raw: str) -> str {
+    let s = raw.trim()
+    let lo = to_ascii_lower(s)
+    if lo.starts_with("data:") {
+        let comma: std.Option<u64> = try { .Some(s.find(",")?) } catch { std.NotFound { .. } => .None }
+        if comma is .Some(pos) {
+            if pos + 1u64 < s.len() {
+                return s[pos + 1u64..s.len()].trim()
+            }
+        }
+    }
+    s
+}
+
+fn strip_nul_bytes(raw: std.Vec<u8>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for b in raw {
+        if b != 0u8 {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+fn cap_extracted_text(raw: str, max_bytes: u64) -> (str, bool) {
+    let cleaned = raw.replace("\r\n", "\n").replace("\r", "\n").trim()
+    if cleaned.len() <= max_bytes {
+        return (cleaned, false)
+    }
+    let cut = cleaned.floor_char_boundary(max_bytes)
+    let head = cleaned[0u64..cut].trim()
+    ("$head\n\n[Note: document truncated at $max_bytes bytes to fit the local model's context window.]", true)
+}
+
+fn run_capture_stdout(program: str, move args: std.Vec<str>, timeout_ns: u64) -> (bool, str) needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: program.clone(),
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: timeout_ns,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return (false, "") }
+    let ok = out.status is std.sys.Exit.Code { code: 0u8 }
+    (ok, out.stdout)
+}
+
+// Extracts readable text from a document's raw bytes.
+// Supports plain text/code/markdown/CSV/JSON directly, PDF via pdftotext, and DOCX/ODT/RTF via Python 3 stdlib.
+pub fn extract_document_text_from_bytes(filename: str, raw: std.Vec<u8>) -> (bool, str, bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let max_raw: u64 = 20971520u64 // 20 MB raw file cap
+    if raw.is_empty() {
+        return (false, "That file is empty.", false)
+    }
+    if raw.len() > max_raw {
+        return (false, "That file is larger than the 20 MB attachment limit.", false)
+    }
+    let ext = filename_ext_lower(filename)
+    let max_text: u64 = 100000u64
+
+    if ext == "pdf" {
+        if !command_exists("pdftotext") {
+            return (false, "PDF reading requires pdftotext (install with: sudo pacman -S poppler).", false)
+        }
+        let ts = std.sys.Clock.wall().ns
+        let tmp = "/tmp/dhampir-doc-$ts.pdf"
+        let wrote = try {
+            std.sys.Fs.write_atomic(tmp, raw.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !wrote {
+            return (false, "Could not stage temporary PDF file for text extraction.", false)
+        }
+        let args = std.Vec.new<str>()
+        args.push("-layout")
+        args.push("-nopgbrk")
+        args.push(tmp.clone())
+        args.push("-")
+        let (ok, text) = run_capture_stdout("pdftotext", move args, 15000000000u64)
+        let _ = try { std.sys.Fs.remove(tmp)? } catch { std.sys.IoError { .. } => () }
+        if !ok {
+            return (false, "Could not read text from this PDF (it may be encrypted or corrupted).", false)
+        }
+        let trimmed = text.trim()
+        if trimmed.is_empty() {
+            return (false, "No selectable text found in this PDF (it looks like scanned images — try attaching page screenshots with a Vision model).", false)
+        }
+        let (capped, trunc) = cap_extracted_text(trimmed, max_text)
+        return (true, capped, trunc)
+    }
+
+    if ext == "docx" || ext == "odt" || ext == "rtf" {
+        if !command_exists("python3") {
+            return (false, "Reading .$ext files requires python3.", false)
+        }
+        let ts = std.sys.Clock.wall().ns
+        let tmp = "/tmp/dhampir-doc-$ts.$ext"
+        let wrote = try {
+            std.sys.Fs.write_atomic(tmp, raw.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !wrote {
+            return (false, "Could not stage temporary document file.", false)
+        }
+        let py_script = if ext == "docx" {
+            "import sys, zipfile, xml.etree.ElementTree as ET\nwith zipfile.ZipFile(sys.argv[1]) as z:\n root = ET.fromstring(z.read('word/document.xml'))\n out = []\n for p in root.iter():\n  if p.tag.endswith('}p'):\n   t = ''.join(n.text or '' for n in p.iter() if n.tag.endswith('}t'))\n   if t.strip(): out.append(t)\n print('\\n'.join(out))"
+        } else if ext == "odt" {
+            "import sys, zipfile, xml.etree.ElementTree as ET\nwith zipfile.ZipFile(sys.argv[1]) as z:\n root = ET.fromstring(z.read('content.xml'))\n out = []\n for p in root.iter():\n  if p.tag.endswith('}p') or p.tag.endswith('}h'):\n   t = ''.join(p.itertext()).strip()\n   if t: out.append(t)\n print('\\n'.join(out))"
+        } else {
+            "import sys, re\nraw = open(sys.argv[1], 'rb').read().decode('latin-1', 'ignore')\nraw = re.sub(r'\\\\par[d]?\\b', '\\n', raw)\nraw = re.sub(r'\\\\[a-zA-Z]+-?\\d* ?', '', raw)\nraw = raw.replace('{', '').replace('}', '')\nprint(raw)"
+        }
+        let args = std.Vec.new<str>()
+        args.push("-c")
+        args.push(py_script)
+        args.push(tmp.clone())
+        let (ok, text) = run_capture_stdout("python3", move args, 15000000000u64)
+        let _ = try { std.sys.Fs.remove(tmp)? } catch { std.sys.IoError { .. } => () }
+        if !ok || text.trim().is_empty() {
+            return (false, "Could not extract readable text from this .$ext document.", false)
+        }
+        let (capped, trunc) = cap_extracted_text(text, max_text)
+        return (true, capped, trunc)
+    }
+
+    // Plain text, Markdown, CSV, JSON, HTML, logs, source code
+    let clean_bytes = strip_nul_bytes(raw)
+    let text = std.text.from_utf8_lossy(clean_bytes.view_of())
+    let (capped, trunc) = cap_extracted_text(text, max_text)
+    if capped.is_empty() {
+        return (false, "No readable text found in that file.", false)
+    }
+    (true, capped, trunc)
+}
+
+// Normalizes a file path typed, pasted, or dragged-and-dropped into a terminal.
+pub fn clean_dragged_file_path_with_home(raw: str, home_dir: str) -> str {
+    let s = raw.trim()
+    // Strip matching single or double quotes added by terminal drag-and-drop
+    if s.len() >= 2u64 {
+        let first = s.byte(0u64)
+        let last = s.byte(s.len() - 1u64)
+        if (first == 39u8 && last == 39u8) || (first == 34u8 && last == 34u8) {
+            s = s[1u64..s.len() - 1u64].trim()
+        }
+    }
+    // Strip file:// URI prefix (from file managers)
+    let lo = to_ascii_lower(s)
+    if lo.starts_with("file://localhost/") {
+        s = percent_decode_query(s[16u64..s.len()].clone())
+    } else if lo.starts_with("file://") {
+        s = percent_decode_query(s[7u64..s.len()].clone())
+    } else {
+        // Unescape shell-escaped spaces/chars like `my\ file.pdf`
+        s = s.replace("\\ ", " ")
+    }
+    // Expand leading ~/
+    if s.starts_with("~/") && !home_dir.is_empty() {
+        s = "$home_dir${s[1u64..s.len()].clone()}"
+    }
+    s
+}
+
+pub fn load_attachment_from_path_with_home(raw_path: str, home_dir: str, allow_images: bool) -> (bool, str, std.Option<ChatAttachment>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let path = clean_dragged_file_path_with_home(raw_path, home_dir)
+    if path.is_empty() {
+        return (false, "Enter or drag a file path first.", .None)
+    }
+    let name = model_name_tail(path)
+    let (kind, mime) = classify_attachment_filename(name)
+    if kind.is_empty() {
+        return (false, "Unsupported file type. Attach images (PNG, JPG, WebP, GIF) or documents (PDF, DOCX, ODT, TXT, MD, CSV, JSON, code).", .None)
+    }
+    if kind == "image" && !allow_images {
+        return (false, "This model doesn't support images — only documents/text. Switch to a Vision model (like Gemma 3 12B) to attach images.", .None)
+    }
+    let raw = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return (false, "Could not read file: $path", .None),
+    }
+    let sz = raw.len()
+    if sz == 0u64 {
+        return (false, "That file is empty.", .None)
+    }
+    if sz > 20971520u64 {
+        return (false, "File is larger than the 20 MB attachment limit.", .None)
+    }
+    if kind == "image" {
+        let b64 = std.enc.base64_str(raw.view_of(), std.enc.Base64.Standard)
+        return (true, "Attached image: $name", .Some(ChatAttachment {
+            name: name.clone(),
+            kind: "image",
+            mime: mime,
+            size_bytes: sz,
+            data_b64: b64,
+            text: "",
+            saved_file: "",
+        }))
+    }
+    let (ok, text_or_err, trunc) = extract_document_text_from_bytes(name, raw)
+    if !ok {
+        return (false, text_or_err, .None)
+    }
+    let msg = if trunc { "Attached $name (trimmed to fit context)" } else { "Attached document: $name" }
+    (true, msg, .Some(ChatAttachment {
+        name: name.clone(),
+        kind: "document",
+        mime: mime,
+        size_bytes: sz,
+        data_b64: "",
+        text: text_or_err,
+        saved_file: "",
+    }))
+}
+
+pub fn pick_file_with_system_dialog_gui(has_gui: bool, allow_images: bool) -> std.Option<str> needs { std.sys.Process } {
+    if !has_gui {
+        return .None
+    }
+    if command_exists("zenity") {
+        let args = std.Vec.new<str>()
+        args.push("--file-selection")
+        args.push("--title=Attach a file to Dhampir")
+        if allow_images {
+            args.push("--file-filter=Images & Documents | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.pdf *.docx *.odt *.rtf *.txt *.md *.csv *.json *.xml *.html *.yaml *.yml *.toml *.log *.py *.rs *.c *.cpp *.js *.ts *.sh *.blood")
+        } else {
+            args.push("--file-filter=Documents & Code | *.pdf *.docx *.odt *.rtf *.txt *.md *.csv *.json *.xml *.html *.yaml *.yml *.toml *.log *.py *.rs *.c *.cpp *.js *.ts *.sh *.blood")
+        }
+        args.push("--file-filter=All files | *")
+        let (ok, out) = run_capture_stdout("zenity", move args, 0u64)
+        let trimmed = out.trim()
+        if ok && !trimmed.is_empty() {
+            return .Some(trimmed)
+        }
+        return .None
+    }
+    if command_exists("kdialog") {
+        let args = std.Vec.new<str>()
+        args.push("--getopenfilename")
+        args.push(".")
+        if allow_images {
+            args.push("Images & Documents (*.png *.jpg *.jpeg *.webp *.gif *.pdf *.docx *.odt *.txt *.md *.csv *.json *.py *.rs *.js *.ts *.blood)")
+        } else {
+            args.push("Documents (*.pdf *.docx *.odt *.txt *.md *.csv *.json *.py *.rs *.js *.ts *.blood)")
+        }
+        let (ok, out) = run_capture_stdout("kdialog", move args, 0u64)
+        let trimmed = out.trim()
+        if ok && !trimmed.is_empty() {
+            return .Some(trimmed)
+        }
+    }
+    .None
+}
+
+// Saves image bytes under `<att_dir>/<session_id>-<mi>-<ai>.<ext>` and strips
+// inline base64 from the returned history so saved session JSON stays compact.
+pub fn persist_session_attachments(att_dir: str, session_id: str, hist: std.Vec<ChatMessage>) -> std.Vec<ChatMessage> needs { std.sys.Fs } {
+    let out = std.Vec.new<ChatMessage>()
+    let mi: u64 = 0u64
+    for msg in hist {
+        let next_atts = std.Vec.new<ChatAttachment>()
+        let ai: u64 = 0u64
+        for att in msg.attachments {
+            if att.kind == "image" && !att.data_b64.is_empty() {
+                let sf = att.saved_file.clone()
+                if sf.is_empty() && is_safe_session_id(session_id) {
+                    let clean_b64 = strip_data_url_prefix(att.data_b64)
+                    let decoded: std.Option<std.Vec<u8>> = try {
+                        .Some(std.enc.base64_decode_vec_with(std.bytes.of_str(clean_b64).view_of(), std.enc.Base64.Standard, std.enc.Base64Mode.Lenient)?)
+                    } catch {
+                        std.Malformed { .. } => .None,
+                    }
+                    if decoded is .Some(raw_bytes) {
+                        if !raw_bytes.is_empty() && raw_bytes.len() <= 20971520u64 {
+                            let ext = image_ext_for_attachment(att.mime, att.name)
+                            let candidate = "$session_id-$mi-$ai.$ext"
+                            if is_safe_attachment_filename(candidate) {
+                                let _ = try { std.sys.Fs.make_dir_all(att_dir)? } catch { std.sys.IoError { .. } => () }
+                                let saved = try {
+                                    std.sys.Fs.write_atomic("$att_dir/$candidate", raw_bytes.view_of())?
+                                    true
+                                } catch {
+                                    std.sys.IoError { .. } => false,
+                                }
+                                if saved {
+                                    sf = candidate
+                                }
+                            }
+                        }
+                    }
+                }
+                next_atts.push(ChatAttachment {
+                    name: att.name.clone(),
+                    kind: att.kind.clone(),
+                    mime: att.mime.clone(),
+                    size_bytes: att.size_bytes,
+                    data_b64: "",
+                    text: "",
+                    saved_file: sf,
+                })
+            } else {
+                next_atts.push(clone_attachment(att))
+            }
+            ai = ai + 1u64
+        }
+        out.push(ChatMessage {
+            role: msg.role.clone(),
+            content: msg.content.clone(),
+            attachments: next_atts,
+        })
+        mi = mi + 1u64
+    }
+    out
+}
+
+// Re-hydrates saved image attachments back into base64 when sending multi-turn
+// conversations to Ollama so follow-up questions about an earlier image work.
+pub fn rehydrate_attachments_for_ollama(att_dir: str, hist: std.Vec<ChatMessage>) -> std.Vec<ChatMessage> needs { std.sys.Fs } {
+    let out = std.Vec.new<ChatMessage>()
+    for msg in hist {
+        let next_atts = std.Vec.new<ChatAttachment>()
+        for att in msg.attachments {
+            if att.kind == "image" && att.data_b64.is_empty() && is_safe_attachment_filename(att.saved_file) {
+                let raw: std.Option<std.Vec<u8>> = try {
+                    .Some(std.sys.Fs.read("$att_dir/${att.saved_file}")?)
+                } catch {
+                    std.sys.IoError { .. } => .None,
+                }
+                let b64 = match raw {
+                    .Some(bytes) => std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard),
+                    .None => "",
+                }
+                next_atts.push(ChatAttachment {
+                    name: att.name.clone(),
+                    kind: att.kind.clone(),
+                    mime: att.mime.clone(),
+                    size_bytes: att.size_bytes,
+                    data_b64: b64,
+                    text: "",
+                    saved_file: att.saved_file.clone(),
+                })
+            } else {
+                next_atts.push(clone_attachment(att))
+            }
+        }
+        out.push(ChatMessage {
+            role: msg.role.clone(),
+            content: msg.content.clone(),
+            attachments: next_atts,
+        })
+    }
+    out
+}
+
+pub fn delete_session_attachments(att_dir: str, session_id: str) needs { std.sys.Fs } {
+    if !is_safe_session_id(session_id) {
+        return ()
+    }
+    let prefix = "$session_id-"
+    let entries = try { std.sys.Fs.list(att_dir)? } catch { std.sys.IoError { .. } => return () }
+    for entry in entries {
+        if entry.name.starts_with(prefix) && is_safe_attachment_filename(entry.name) {
+            let _ = try { std.sys.Fs.remove("$att_dir/${entry.name}")? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+}
+
+pub fn history_has_images(hist: std.Vec<ChatMessage>) -> bool {
+    for msg in hist {
+        for att in msg.attachments {
+            if att.kind == "image" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn format_message_content_for_ollama(msg: ChatMessage) -> str {
+    let doc_blocks = std.Vec.new<str>()
+    let has_img = false
+    for att in msg.attachments {
+        if att.kind == "image" {
+            has_img = true
+        } else if att.kind == "document" && !att.text.trim().is_empty() {
+            doc_blocks.push("[Attached document: ${att.name}]\n${att.text}\n[End of ${att.name}]")
+        }
+    }
+    let trimmed = msg.content.trim()
+    if doc_blocks.is_empty() {
+        if trimmed.is_empty() && has_img {
+            return "Please describe and explain what is in this image."
+        }
+        return msg.content.clone()
+    }
+    let joined_docs = std.text.join(doc_blocks, "\n\n")
+    if trimmed.is_empty() {
+        "$joined_docs\n\nPlease summarize and explain the attached document."
+    } else {
+        "$joined_docs\n\n$trimmed"
+    }
+}

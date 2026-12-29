@@ -63,6 +63,15 @@ pub enum WorkerJob {
     CopyClipboard {
         text: str,
     },
+    AttachFile {
+        chat_gen: u64,
+        raw_path: str,
+        allow_images: bool,
+    },
+    BrowseAttachFile {
+        chat_gen: u64,
+        allow_images: bool,
+    },
 }
 
 @derive(std.Eq)
@@ -98,6 +107,15 @@ pub enum TuiMsg {
     ChatSoulLoaded { chat_gen: u64, has_override: bool, soul_md: str },
     CopyCode { text: str },
     CopiedCode { ok: bool },
+    ToggleChatAttach,
+    BrowseChatAttach,
+    ClearPendingAttachments,
+    AttachmentLoaded {
+        chat_gen: u64,
+        ok: bool,
+        msg: str,
+        att: std.Option<ChatAttachment>,
+    },
     SendChat,
     ChatReply {
         chat_gen: u64,
@@ -171,6 +189,10 @@ pub struct TuiState {
     chat_session_id: str,
     chat_title: str,
     chat_title_editing: bool,
+    chat_attach_editing: bool,
+    chat_attach_path: str,
+    chat_pending_atts: std.Vec<ChatAttachment>,
+    chat_vision_ok: bool,
     chat_persona: str,
     chat_soul_editing: bool,
     chat_soul_override: bool,
@@ -1088,6 +1110,13 @@ fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
             s.chat_session_id = ""
             s.chat_title = ""
             s.chat_title_editing = false
+            s.chat_attach_editing = false
+            s.chat_attach_path = ""
+            s.chat_pending_atts.clear()
+            s.chat_vision_ok = match find_model(mid) {
+                .Some(m) => model_supports_vision_heuristic(m.id, m.ollama_tag, m.name),
+                .None => model_supports_vision_heuristic(mid, mid, clean_local_display_name(mid)),
+            }
             s.chat_persona = eff
             s.chat_soul_editing = false
             s.chat_soul_override = false
@@ -1122,7 +1151,14 @@ fn resume_session_at(mut s: TuiState, index: u64) -> tui.Action {
         s.chat_session_id = sess.id.clone()
         s.chat_title = sess.title.clone()
         s.chat_title_editing = false
+        s.chat_attach_editing = false
+        s.chat_attach_path = ""
+        s.chat_pending_atts.clear()
         s.chat_model_id = .Some(sess.model_id.clone())
+        s.chat_vision_ok = match find_model(sess.model_id) {
+            .Some(m) => model_supports_vision_heuristic(m.id, m.ollama_tag, m.name),
+            .None => model_supports_vision_heuristic(sess.model_id, sess.model_id, clean_local_display_name(sess.model_id)),
+        }
         s.chat_persona = if !sess.persona.is_empty() && find_persona_preset(sess.persona).is_some() {
             sess.persona
         } else {
@@ -1489,6 +1525,11 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
         }) { mut v =>
             v.row(tui.Box { gap: 2u8, align: tui.Align.Center }) { mut v =>
                 v.text(model_name, tui.TextOptions { foreground: t_accent(), bold: true })
+                if s.chat_vision_ok {
+                    v.text("[Vision+Docs]", tui.TextOptions { foreground: t_gold(), bold: true })
+                } else {
+                    v.text("[Docs]", tui.TextOptions { foreground: t_muted() })
+                }
                 if !s.chat_title.is_empty() {
                     v.text("\"${s.chat_title}\"", tui.TextOptions { foreground: t_gold(), bold: true })
                 } else if !model_origin.is_empty() {
@@ -1496,11 +1537,33 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                 }
             }
             v.row(tui.Box { gap: 1u8 }) { mut v =>
+                action_pill(mut v, "btn_chat_attach", if s.chat_pending_atts.is_empty() { "Attach (Ctrl+A)" } else { "Attach (${s.chat_pending_atts.len()})" }, s.chat_attach_editing, TuiMsg.ToggleChatAttach)
                 action_pill(mut v, "btn_chat_title", "Name (Ctrl+N)", s.chat_title_editing, TuiMsg.ToggleChatTitle)
                 action_pill(mut v, "btn_chat_style", "Style: $style_name (Ctrl+P)", false, TuiMsg.CycleChatPersona)
                 action_pill(mut v, "btn_chat_soul", if s.chat_soul_override { "SOUL.md * (Ctrl+O)" } else { "SOUL.md (Ctrl+O)" }, s.chat_soul_editing, TuiMsg.ToggleChatSoul)
                 action_pill(mut v, "btn_clear_chat", "New Chat", false, TuiMsg.ClearChat)
                 action_pill(mut v, "btn_back_browse", "Models (Esc)", true, TuiMsg.SwitchScreen { screen: TuiScreen.Browse })
+            }
+        }
+
+        if s.chat_attach_editing {
+            v.row(tui.Box {
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Hug,
+                justify: tui.Justify.SpaceBetween,
+                align: tui.Align.Center,
+                background: t_surface_hi(),
+                border: tui.Border.Rounded,
+                border_color: t_accent(),
+                padding: tui.Insets { left: 2u8, right: 2u8, top: 0u8, bottom: 0u8 },
+                gap: 1u8,
+            }) { mut v =>
+                let albl = if s.chat_vision_ok { "Attach image/doc path:" } else { "Attach document path:" }
+                v.text("$albl ${s.chat_attach_path}_", tui.TextOptions { foreground: t_text(), bold: true, width: tui.Sizing.Fill, wrap: true })
+                v.row(tui.Box { gap: 1u8 }) { mut v =>
+                    action_pill(mut v, "btn_att_browse", "Browse (Ctrl+F)", true, TuiMsg.BrowseChatAttach)
+                    v.text("Enter: Attach | Esc: Close", tui.TextOptions { foreground: t_muted() })
+                }
             }
         }
 
@@ -1581,6 +1644,14 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     gap: 0u8,
                 }) { mut v =>
                     v.text(speaker, tui.TextOptions { foreground: speaker_fg, bold: true })
+                    if !msg.attachments.is_empty() {
+                        let tags = std.Vec.new<str>()
+                        for att in msg.attachments {
+                            let pfx = if att.kind == "image" { "IMG" } else { "DOC" }
+                            tags.push("[$pfx: ${att.name}]")
+                        }
+                        v.text(std.text.join(tags, " "), tui.TextOptions { foreground: t_gold(), wrap: true })
+                    }
                     let blocks = parse_chat_display_blocks(msg.content)
                     if blocks.is_empty() {
                         v.text(msg.content, tui.TextOptions { foreground: t_text(), wrap: true })
@@ -1641,6 +1712,28 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             }
         }
 
+        if !s.chat_pending_atts.is_empty() {
+            v.row(tui.Box {
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Hug,
+                justify: tui.Justify.SpaceBetween,
+                align: tui.Align.Center,
+                background: t_surface(),
+                border: tui.Border.Rounded,
+                border_color: t_gold(),
+                padding: tui.Insets { left: 2u8, right: 1u8, top: 0u8, bottom: 0u8 },
+                gap: 1u8,
+            }) { mut v =>
+                let tags = std.Vec.new<str>()
+                for att in s.chat_pending_atts {
+                    let pfx = if att.kind == "image" { "IMG" } else { "DOC" }
+                    tags.push("[$pfx: ${att.name}]")
+                }
+                v.text("Attached: ${std.text.join(tags, " ")}", tui.TextOptions { foreground: t_gold(), bold: true, width: tui.Sizing.Fill, wrap: true })
+                action_pill(mut v, "btn_att_clear", "Clear (Ctrl+X)", false, TuiMsg.ClearPendingAttachments)
+            }
+        }
+
         // Message composer
         v.row(tui.Box {
             width: tui.Sizing.Fill,
@@ -1665,7 +1758,7 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             height: tui.Sizing.Hug,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("Enter: Send | Ctrl+N: Name | Ctrl+P: Style | Ctrl+O: SOUL.md | Ctrl+U: Clear | PgUp/PgDn/Wheel: Scroll | Esc: Back", tui.TextOptions { foreground: t_muted() })
+            v.text("Enter: Send | Ctrl+A: Attach | Ctrl+N: Name | Ctrl+P: Style | Ctrl+O: SOUL.md | Ctrl+U: Clear | Esc: Back", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -2295,7 +2388,7 @@ fn dispatch_chat_send(mut s: TuiState) -> tui.Action {
         return tui.Action.None
     }
     let trimmed = s.chat_input.trim()
-    if trimmed.is_empty() {
+    if trimmed.is_empty() && s.chat_pending_atts.is_empty() {
         return tui.Action.None
     }
     let (model_id, tag) = match s.chat_model_id {
@@ -2315,7 +2408,10 @@ fn dispatch_chat_send(mut s: TuiState) -> tui.Action {
             return tui.Action.Redraw
         },
     }
-    s.chat_history.push(ChatMessage { role: "user", content: trimmed })
+    let sent_atts = clone_attachments(s.chat_pending_atts)
+    s.chat_pending_atts.clear()
+    s.chat_attach_editing = false
+    s.chat_history.push(ChatMessage { role: "user", content: trimmed, attachments: sent_atts })
     s.chat_input = ""
     s.chat_cursor = 0u64
     s.waiting_reply = true
@@ -2357,6 +2453,7 @@ fn switch_to_screen(mut s: TuiState, target: TuiScreen) -> tui.Action {
     s.confirm_delete_idx = .None
     s.confirm_delete_model_id = .None
     s.chat_title_editing = false
+    s.chat_attach_editing = false
     s.history_rename_id = .None
     s.status_msg = ""
     if target == TuiScreen.Chat && s.chat_model_id.is_none() {
@@ -2550,6 +2647,9 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             s.chat_session_id = ""
             s.chat_title = ""
             s.chat_title_editing = false
+            s.chat_attach_editing = false
+            s.chat_attach_path = ""
+            s.chat_pending_atts.clear()
             s.chat_persona = next_p
             s.chat_soul_editing = false
             s.chat_soul_override = false
@@ -2591,6 +2691,7 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                 }
             } else {
                 s.chat_soul_editing = false
+                s.chat_attach_editing = false
                 s.chat_title_editing = true
                 s.status_msg = "Type a name for this chat (Enter to save, Esc to done)."
             }
@@ -2637,6 +2738,8 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                     s.status_msg = ""
                 }
             } else {
+                s.chat_title_editing = false
+                s.chat_attach_editing = false
                 s.chat_soul_editing = true
                 s.status_msg = "Editing this chat's SOUL.md (paste supported, Esc/Ctrl+O to apply)."
             }
@@ -2690,6 +2793,53 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             }
             tui.Action.Redraw
         },
+        TuiMsg.ToggleChatAttach => {
+            if s.chat_attach_editing {
+                s.chat_attach_editing = false
+                s.status_msg = ""
+            } else {
+                s.chat_title_editing = false
+                s.chat_soul_editing = false
+                s.chat_attach_editing = true
+                s.chat_attach_path = ""
+                s.status_msg = "Type/paste/drag a file path + Enter, or press Ctrl+F to open file picker."
+            }
+            tui.Action.Redraw
+        },
+        TuiMsg.BrowseChatAttach => {
+            if s.chat_pending_atts.len() >= 6u64 {
+                s.status_msg = "You can attach up to 6 files per message."
+                return tui.Action.Redraw
+            }
+            s.pending_jobs.push(WorkerJob.BrowseAttachFile {
+                chat_gen: s.active_chat_gen,
+                allow_images: s.chat_vision_ok,
+            })
+            s.status_msg = "Opening file picker..."
+            tui.Action.Redraw
+        },
+        TuiMsg.ClearPendingAttachments => {
+            s.chat_pending_atts.clear()
+            s.status_msg = "Cleared pending attachments."
+            tui.Action.Redraw
+        },
+        TuiMsg.AttachmentLoaded { chat_gen, ok, msg, att } => {
+            if chat_gen == s.active_chat_gen {
+                if ok {
+                    if att is .Some(a) {
+                        if s.chat_pending_atts.len() < 6u64 {
+                            s.chat_pending_atts.push(a)
+                        }
+                    }
+                    s.chat_attach_editing = false
+                    s.chat_attach_path = ""
+                }
+                if s.screen == TuiScreen.Chat && !msg.is_empty() {
+                    s.status_msg = msg
+                }
+            }
+            tui.Action.Redraw
+        },
         TuiMsg.SendChat => dispatch_chat_send(mut s),
         TuiMsg.ChatReply { chat_gen, ok, text, session_id, title, saved_ok, saved_session } => {
             if saved_session is .Some(sess) {
@@ -2717,6 +2867,9 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                             if s.chat_input.trim().is_empty() {
                                 s.chat_input = prev_msg.content
                                 s.chat_cursor = s.chat_input.len()
+                            }
+                            if s.chat_pending_atts.is_empty() && !prev_msg.attachments.is_empty() {
+                                s.chat_pending_atts = prev_msg.attachments
                             }
                         }
                     }
@@ -2981,6 +3134,11 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
             }
             let pasted = std.text.from_utf8_lossy(buf.view_of())
             if s.screen == TuiScreen.Chat {
+                if s.chat_attach_editing {
+                    let clean = sanitize_paste_text(pasted, false)
+                    s.chat_attach_path = "${s.chat_attach_path}$clean"
+                    return tui.Action.Redraw
+                }
                 if s.chat_title_editing {
                     let clean = sanitize_paste_text(pasted, false)
                     s.chat_title = "${s.chat_title}$clean"
@@ -3057,6 +3215,54 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
 
             // --- Chat Screen ---
             if s.screen == TuiScreen.Chat {
+                // Ctrl+A toggles inline Attach File bar
+                if (mods & terminal.MOD_CTRL) != 0u8 && (code == 97u32 || code == 65u32) {
+                    return on_msg(mut s, TuiMsg.ToggleChatAttach)
+                }
+                // Ctrl+X clears pending attachments
+                if (mods & terminal.MOD_CTRL) != 0u8 && (code == 120u32 || code == 88u32) && !s.chat_pending_atts.is_empty() {
+                    return on_msg(mut s, TuiMsg.ClearPendingAttachments)
+                }
+                if s.chat_attach_editing {
+                    if is_ctrl_u {
+                        s.chat_attach_path = ""
+                        return tui.Action.Redraw
+                    }
+                    if (mods & terminal.MOD_CTRL) != 0u8 && (code == 102u32 || code == 70u32) {
+                        return on_msg(mut s, TuiMsg.BrowseChatAttach)
+                    }
+                    if code == terminal.KEY_ESCAPE {
+                        s.chat_attach_editing = false
+                        s.status_msg = ""
+                        return tui.Action.Redraw
+                    }
+                    if is_enter_key(code) {
+                        let p = s.chat_attach_path.trim()
+                        if p.is_empty() {
+                            return on_msg(mut s, TuiMsg.BrowseChatAttach)
+                        }
+                        if s.chat_pending_atts.len() >= 6u64 {
+                            s.status_msg = "You can attach up to 6 files per message."
+                            return tui.Action.Redraw
+                        }
+                        s.pending_jobs.push(WorkerJob.AttachFile {
+                            chat_gen: s.active_chat_gen,
+                            raw_path: p,
+                            allow_images: s.chat_vision_ok,
+                        })
+                        s.status_msg = "Reading attachment..."
+                        return tui.Action.Redraw
+                    }
+                    if code == terminal.KEY_BACKSPACE {
+                        s.chat_attach_path = drop_last_char(s.chat_attach_path)
+                        return tui.Action.Redraw
+                    }
+                    if is_printable_key(mods, code) {
+                        s.chat_attach_path = append_unicode_char(s.chat_attach_path, code)
+                        return tui.Action.Redraw
+                    }
+                    return tui.Action.None
+                }
                 // Ctrl+N toggles inline Chat Name editor
                 if (mods & terminal.MOD_CTRL) != 0u8 && (code == 110u32 || code == 78u32) {
                     return on_msg(mut s, TuiMsg.ToggleChatTitle)
@@ -3807,6 +4013,10 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
     let bs = detect_backends()
     let dir = chats_dir()
     let pdir = dhampir_data_dir()
+    let home_dir = match std.sys.Env.var("HOME") {
+        .Some(h) => h,
+        .None => "",
+    }
     let saved_sessions = load_sessions(dir)
     let installed_tags = detect_installed_models()
     let default_persona = load_active_persona(pdir)
@@ -3891,6 +4101,16 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             chat_session_id: chat_session_id.clone(),
             chat_title: chat_title.clone(),
             chat_title_editing: false,
+            chat_attach_editing: false,
+            chat_attach_path: "",
+            chat_pending_atts: std.Vec.new<ChatAttachment>(),
+            chat_vision_ok: match chat_model_id {
+                .Some(mid) => match find_model(mid) {
+                    .Some(m) => model_supports_vision_heuristic(m.id, m.ollama_tag, m.name),
+                    .None => model_supports_vision_heuristic(mid, mid, clean_local_display_name(mid)),
+                },
+                .None => false,
+            },
             chat_persona: chat_persona.clone(),
             chat_soul_editing: false,
             chat_soul_override,
@@ -3957,18 +4177,41 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                 .Some(p) => p.id,
                                 .None => load_effective_chat_persona(pdir, dir, model_id, session_id),
                             }
+                            let display_name = match find_model(model_id) {
+                                .Some(m) => m.name,
+                                .None => clean_local_display_name(model_id),
+                            }
+                            let vision_ok = match find_model(model_id) {
+                                .Some(m) => model_supports_vision(m, true, is_ollama_running()),
+                                .None => match detect_ollama_model_vision(tag) {
+                                    .Some(b) => b,
+                                    .None => model_supports_vision_heuristic(model_id, tag, display_name),
+                                },
+                            }
+                            if history_has_images(history) && !vision_ok {
+                                let err_v = "$display_name doesn't support images — only documents/text. Switch to a Vision model (like Gemma 3 12B) to attach images."
+                                let _ = reply_sink.send(TuiMsg.ChatReply {
+                                    chat_gen,
+                                    ok: false,
+                                    text: err_v,
+                                    session_id,
+                                    title: "",
+                                    saved_ok: false,
+                                    saved_session: .None,
+                                })
+                                let _ = waker.wake()
+                                continue
+                            }
+                            let att_dir = "$pdir/attachments"
                             let job_soul = if soul_override {
                                 job_soul_override.clone()
                             } else {
                                 load_effective_chat_soul(pdir, model_id, session_id)
                             }
                             let sys_prompt = build_system_prompt(eff_persona, job_soul)
-                            let with_sys = apply_system_prompt(history, sys_prompt)
+                            let hydrated = rehydrate_attachments_for_ollama(att_dir, history)
+                            let with_sys = apply_system_prompt(hydrated, sys_prompt)
                             let (ok, reply) = ollama_chat_reply_result(tag, with_sys)
-                            let display_name = match find_model(model_id) {
-                                .Some(m) => m.name,
-                                .None => clean_local_display_name(model_id),
-                            }
                             if !ok {
                                 send_desktop_notification_with_dir(has_gui, pdir, "Dhampir needs your attention", reply, true, false)
                                 let _ = reply_sink.send(TuiMsg.ChatReply {
@@ -3990,7 +4233,8 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                 seq = seq + 1u64
                                 make_session_id(ts, seq, model_id)
                             }
-                            let full = clone_chat_history(history)
+                            let persisted = persist_session_attachments(att_dir, sid, history)
+                            let full = clone_chat_history(persisted)
                             full.push(ChatMessage { role: "assistant", content: reply.clone() })
                             let req_title = sanitize_custom_title(job_title)
                             let eff_title = if !req_title.is_empty() {
@@ -4173,6 +4417,28 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             let _ = reply_sink.send(TuiMsg.CopiedCode { ok })
                             let _ = waker.wake()
                         },
+                        WorkerJob.AttachFile { chat_gen, raw_path, allow_images } => {
+                            let (ok, msg, att) = load_attachment_from_path_with_home(raw_path, home_dir, allow_images)
+                            let _ = reply_sink.send(TuiMsg.AttachmentLoaded { chat_gen, ok, msg, att })
+                            let _ = waker.wake()
+                        },
+                        WorkerJob.BrowseAttachFile { chat_gen, allow_images } => {
+                            match pick_file_with_system_dialog_gui(has_gui, allow_images) {
+                                .Some(picked) => {
+                                    let (ok, msg, att) = load_attachment_from_path_with_home(picked, home_dir, allow_images)
+                                    let _ = reply_sink.send(TuiMsg.AttachmentLoaded { chat_gen, ok, msg, att })
+                                },
+                                .None => {
+                                    let _ = reply_sink.send(TuiMsg.AttachmentLoaded {
+                                        chat_gen,
+                                        ok: false,
+                                        msg: "No file selected (type/paste a path, or install zenity/kdialog for a picker).",
+                                        att: .None,
+                                    })
+                                },
+                            }
+                            let _ = waker.wake()
+                        },
                     }
                 }
             }
@@ -4249,6 +4515,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             let deleted = delete_session(dir, del_id)
             if deleted {
                 let _ = clear_chat_soul(pdir, del_id)
+                delete_session_attachments("$pdir/attachments", del_id)
                 if chat_session_id == del_id {
                     chat_session_id = ""
                 }
