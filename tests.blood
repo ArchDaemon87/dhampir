@@ -979,3 +979,37 @@ test "image and document attachments classification, Ollama payload, persistence
         assert false
     }
 }
+
+test "hf file classification labels adapters, vision add-ons, and plain-English quant explanations" {
+    let hw = HardwareProfile {
+        ram_mb: 32768u64,
+        vram_mb: 12288u64,
+        gpu_name: "AMD Radeon RX 6700 XT",
+        gpu_vendor: GpuVendor.Amd,
+        cpu_cores: 24u64,
+        unified_memory: false,
+        disk_free_mb: 200000u64,
+        disk_total_mb: 1000000u64,
+    }
+    let ajax_json = "{\"siblings\":[{\"rfilename\":\"ajax-adapter-f32.gguf\",\"size\":322122547},{\"rfilename\":\"ajax-base-Q4_K_M.gguf\",\"size\":5798205849},{\"rfilename\":\"ajax-base-Q8_0.gguf\",\"size\":9771050598},{\"rfilename\":\"mmproj-ajax-f16.gguf\",\"size\":966367641}]}"
+    let rep = build_hf_repo_report(hw, "pewdsiepie/Ajax-9B-GGUF", ajax_json)
+    assert rep.fit_tier == FitTier.GreatFit
+    assert rep.files.len() == 4u64
+    // Main models sort first: Q4_K_M (5.4 GB), Q8_0 (9.1 GB); then add-ons: adapter (0.3 GB), vision (0.9 GB)
+    assert rep.files[0].filename == "ajax-base-Q4_K_M.gguf"
+    assert !rep.files[0].is_adapter && !rep.files[0].is_vision && !rep.files[0].is_draft
+    assert rep.files[1].filename == "ajax-base-Q8_0.gguf"
+    assert !rep.files[1].is_adapter && !rep.files[1].is_vision && !rep.files[1].is_draft
+    assert rep.files[2].filename == "ajax-adapter-f32.gguf" && rep.files[2].is_adapter && !rep.files[2].is_draft
+    assert rep.files[3].filename == "mmproj-ajax-f16.gguf" && rep.files[3].is_vision
+    assert preferred_standalone_index(rep.files) == .Some(0u64)
+
+    let d_q4 = describe_hf_file_plain(rep.files[0], true)
+    assert d_q4.contains("Recommended") && d_q4.contains("Q4_K_M")
+    let d_q8 = describe_hf_file_plain(rep.files[1], false)
+    assert d_q8.contains("8-bit") && d_q8.contains("Q8_0")
+    let d_ad = describe_hf_file_plain(rep.files[2], false)
+    assert d_ad.contains("LoRA") && d_ad.contains("Cannot run alone")
+    let d_vis = describe_hf_file_plain(rep.files[3], false)
+    assert d_vis.contains("see images") && d_vis.contains("automatically")
+}

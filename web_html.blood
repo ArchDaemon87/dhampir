@@ -374,8 +374,19 @@ pub fn web_index_html() -> str {
   .wiki-item:first-of-type { border-top: none; }
   .wiki-item code { background: rgba(10,8,16,.8); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; color: var(--accent); font-size: 12px; }
   .verdict-box { background: var(--surface); backdrop-filter: blur(12px); border: 1px solid var(--accent); border-radius: var(--radius); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
-  .file-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 10px; background: rgba(10,8,16,.72); border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; }
-  .file-row .fname { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-row { display: flex; flex-direction: column; gap: 5px; padding: 10px 12px; background: rgba(10,8,16,.76); border: 1px solid var(--border); border-radius: 9px; font-size: 12.5px; }
+  .file-row.recommended { border-color: rgba(219,84,114,.62); background: rgba(34, 18, 36, 0.78); box-shadow: 0 0 14px rgba(219,84,114,.14); }
+  .file-row.addon { opacity: .9; background: rgba(12, 10, 20, 0.6); }
+  .file-row-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .file-row-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; flex-wrap: wrap; }
+  .file-row .fname { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-role-tag { font-size: 10.5px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+  .file-role-tag.rec { background: rgba(219,84,114,.22); border: 1px solid rgba(219,84,114,.65); color: var(--accent-hi); }
+  .file-role-tag.main { background: rgba(124,196,250,.12); border: 1px solid rgba(124,196,250,.35); color: var(--good); }
+  .file-role-tag.extra { background: rgba(245,194,107,.1); border: 1px solid rgba(245,194,107,.38); color: var(--gold); }
+  .file-desc { font-size: 12px; color: var(--muted); line-height: 1.42; }
+  .file-group-head { font-size: 11px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: var(--gold); margin-top: 6px; }
+  .file-group-note { font-size: 12px; color: var(--muted); margin: 2px 0 6px; line-height: 1.42; }
 
   /* Personality & SOUL.md Styles */
   .persona-layout { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 14px; flex: 1; min-height: 0; }
@@ -2604,14 +2615,24 @@ async function runCompatibilityCheck(rawInput) {
     const fileSize = (f) => f.size || f.lfs?.size || 0;
     const baseName = (fname) => fname.split('/').pop();
     const isVisionFn = (fname) => /mmproj/i.test(fname) || /projector/i.test(baseName(fname));
-    const isDraftFn = (fname) => {
+    const isAdapterFn = (fname) => {
       const lo = String(fname || '').toLowerCase();
       const bn = baseName(lo);
-      if (/^(?:mtp|draft|speculative|adapters?)\/|\/(?:mtp|draft|speculative|adapters?)\//.test(lo)) return true;
+      if (/^adapters?\/|\/adapters?\//.test(lo)) return true;
+      return /^adapter[-_]/.test(bn)
+        || /[-_]adapter[-_.]/.test(bn)
+        || /[-_]lora[-_](?:f16|f32|bf16)/.test(bn);
+    };
+    const isDraftFn = (fname) => {
+      if (isAdapterFn(fname)) return false;
+      const lo = String(fname || '').toLowerCase();
+      const bn = baseName(lo);
+      if (/^(?:mtp|draft|speculative)\/|\/(?:mtp|draft|speculative)\//.test(lo)) return true;
       return /^(?:dspark|dflash|mtp|eagle|medusa)[-_]/.test(bn)
         || /[-_](?:draft|mtp|dflash)[-_.]/.test(bn)
         || bn.includes('imatrix');
     };
+    const isAddonFn = (fname) => isVisionFn(fname) || isAdapterFn(fname) || isDraftFn(fname);
     const isPrefQ4 = (fname) => /q4_k_m|iq4_xs|q4_k_s|ud-q4_k|q4_0/i.test(fname);
     const parseShard = (fname) => {
       const m = fname.match(/^(.*)-(\d{5})-of-(\d{5})\.gguf$/i);
@@ -2621,12 +2642,13 @@ async function runCompatibilityCheck(rawInput) {
       return { prefix: m[1].toLowerCase(), idx, tot };
     };
     const isShard = (fname) => parseShard(fname) !== null;
-    const fileBucket = (f) => (isVisionFn(f.rfilename) || isDraftFn(f.rfilename)) ? 2 : isShard(f.rfilename) ? 1 : 0;
+    const fileBucket = (f) => isAddonFn(f.rfilename) ? 2 : isShard(f.rfilename) ? 1 : 0;
     const ggufs = (info.siblings || [])
       .filter(f => f.rfilename && f.rfilename.toLowerCase().endsWith('.gguf') && fileSize(f) > 50000000)
       .sort((a, b) => (fileBucket(a) - fileBucket(b)) || (fileSize(a) - fileSize(b)));
-    const modelFiles = ggufs.filter(f => !isVisionFn(f.rfilename) && !isDraftFn(f.rfilename) && !isShard(f.rfilename));
-    const shardFiles = ggufs.filter(f => !isVisionFn(f.rfilename) && !isDraftFn(f.rfilename) && isShard(f.rfilename));
+    const modelFiles = ggufs.filter(f => !isAddonFn(f.rfilename) && !isShard(f.rfilename));
+    const shardFiles = ggufs.filter(f => !isAddonFn(f.rfilename) && isShard(f.rfilename));
+    const addonFiles = ggufs.filter(f => isAddonFn(f.rfilename));
     const preferred = modelFiles.find(f => isPrefQ4(f.rfilename)) || modelFiles[0];
     let bestFit = preferred ? estimateFitForBytes(fileSize(preferred)) : null;
     if (!bestFit && shardFiles.length) {
@@ -2666,8 +2688,92 @@ async function runCompatibilityCheck(rawInput) {
       return m ? m[1] : '';
     };
 
-    const shownFiles = ggufs.slice(0, 14);
-    const hiddenCount = ggufs.length - shownFiles.length;
+    const describeQuantPlain = (quant) => {
+      const q = String(quant || '').trim();
+      const lo = q.toLowerCase();
+      if (lo === 'q4_k_m') return '4-bit balanced compression (Q4_K_M) — best all-around mix of quality, speed, and smaller size. Recommended for most users.';
+      if (lo === 'q4_k_s') return '4-bit compact compression (Q4_K_S) — slightly smaller than Q4_K_M with a tiny trade-off in quality.';
+      if (lo === 'q4_k_l' || lo === 'q4_k_xl' || lo === 'ud-q4_k_xl' || lo === 'ud-q4_k_m') return `4-bit enhanced compression (${q}) — slightly sharper than standard Q4_K_M while staying fast.`;
+      if (lo === 'iq4_xs' || lo === 'iq4_nl') return `Smart 4-bit compression (${q}) — saves extra memory while keeping near-Q4_K_M quality.`;
+      if (lo === 'q4_0' || lo === 'q4_1') return `4-bit classic compression (${q}) — fast and compact, simpler older format than Q4_K_M.`;
+      if (lo === 'q8_0') return '8-bit near-original quality (Q8_0) — almost zero compression loss, but uses much more VRAM/RAM and disk space than Q4.';
+      if (/^(?:ud-)?q6_/.test(lo)) return `6-bit high quality (${q}) — very close to the original model; bigger download than Q4 for a modest quality bump.`;
+      if (/^(?:ud-)?q5_/.test(lo)) return `5-bit higher quality (${q}) — sharper than Q4 while still much smaller than Q8.`;
+      if (/^(?:ud-)?i?q3_/.test(lo)) return `3-bit heavy compression (${q}) — shrinks the model for tighter GPUs, with noticeable quality loss vs Q4.`;
+      if (/^(?:ud-)?(?:i?q[12]_|tq[12]_)/.test(lo)) return `Ultra-compressed (${q}) — tiny download for tight hardware, but answers can be much less accurate.`;
+      if (lo === 'f16' || lo === 'fp16' || lo === 'bf16') return `Uncompressed 16-bit full precision (${q}) — huge download meant for fine-tuning or big workstations.`;
+      if (lo === 'f32') return `Uncompressed 32-bit raw weights (${q}) — massive file meant for researchers, not everyday chatting.`;
+      if (lo.startsWith('mxfp4')) return `4-bit mixed-precision format (${q}) — compact and fast on modern GPUs.`;
+      return q ? `Main model (${q}) — pick just ONE main model version to install.` : 'Main model — pick just ONE main model file to install.';
+    };
+
+    const renderFileRow = (f) => {
+      const isVision = isVisionFn(f.rfilename);
+      const isAdapter = isAdapterFn(f.rfilename);
+      const isDraft = isDraftFn(f.rfilename);
+      const sh = parseShard(f.rfilename);
+      const ff = estimateFitForBytes(fileSize(f));
+      const q = extractQuant(f.rfilename);
+      const isRec = !isVision && !isAdapter && !isDraft && !sh && preferred && preferred.rfilename === f.rfilename;
+
+      let roleTagHtml = '';
+      let descText = '';
+      let badgeHtml = '';
+      let btnHtml = '';
+      let rowCls = 'file-row';
+
+      if (isVision) {
+        rowCls += ' addon';
+        roleTagHtml = `<span class="file-role-tag extra">Auto-handled</span>`;
+        badgeHtml = `<span class="badge fit-check">VISION ADD-ON</span>`;
+        descText = "Lets this model see images. You don't install this file separately — Ollama and LM Studio include it automatically with the main model.";
+      } else if (isAdapter) {
+        rowCls += ' addon';
+        roleTagHtml = `<span class="file-role-tag extra">Extra · Not Standalone</span>`;
+        badgeHtml = `<span class="badge fit-check">ADAPTER ADD-ON</span>`;
+        descText = 'A lightweight fine-tune layer (LoRA) that modifies a base model. Cannot run on its own — only needed for advanced llama.cpp setups (skip for normal installs).';
+      } else if (isDraft) {
+        rowCls += ' addon';
+        roleTagHtml = `<span class="file-role-tag extra">Optional · Not Standalone</span>`;
+        badgeHtml = `<span class="badge fit-check">DRAFT ADD-ON</span>`;
+        descText = 'Optional speculative-decoding helper (or calibration file) for llama.cpp. Cannot run by itself — skip this for normal installs.';
+      } else if (sh) {
+        roleTagHtml = `<span class="file-role-tag extra">Split Model</span>`;
+        badgeHtml = `<span class="badge fit-large">SHARD ${sh.idx}/${sh.tot}</span>`;
+        descText = `Part ${sh.idx} of ${sh.tot} of a large split model (${q || 'multi-part'}). Use the Install Commands below so all parts download together.`;
+      } else {
+        if (isRec) rowCls += ' recommended';
+        roleTagHtml = isRec
+          ? `<span class="file-role-tag rec">Main Model · Recommended</span>`
+          : `<span class="file-role-tag main">Main Model</span>`;
+        badgeHtml = `<span class="badge ${fitClass(ff.fit)}">${esc(ff.fit)}</span>`;
+        descText = describeQuantPlain(q);
+        btnHtml = `<button class="btn primary" style="padding:4px 10px;font-size:11.5px;" data-hf-repo="${esc(repo)}" data-hf-quant="${esc(q)}" data-hf-file="${esc(f.rfilename)}" ${state.busyInstall ? 'disabled' : ''}>Install</button>`;
+      }
+
+      return `
+        <div class="${rowCls}">
+          <div class="file-row-top">
+            <div class="file-row-left">
+              <span class="fname">${esc(f.rfilename)}</span>
+              ${roleTagHtml}
+            </div>
+            <span style="display:flex;align-items:center;gap:8px;white-space:nowrap;">
+              <span style="color:var(--muted)">${ff.gb.toFixed(1)} GB</span>
+              ${badgeHtml}
+              ${btnHtml}
+            </span>
+          </div>
+          <div class="file-desc">${esc(descText)}</div>
+        </div>
+      `;
+    };
+
+    const primaryFiles = modelFiles.length ? modelFiles : shardFiles;
+    const shownPrimary = primaryFiles.slice(0, 12);
+    const hiddenPrimary = primaryFiles.length - shownPrimary.length;
+    const shownAddons = addonFiles.slice(0, 6);
+    const hiddenAddons = addonFiles.length - shownAddons.length;
     const isInstallingThisHf = state.busyInstall && state.installingHfRepo === repo;
 
     out.innerHTML = `
@@ -2693,27 +2799,24 @@ async function runCompatibilityCheck(rawInput) {
         ${ggufs.length ? `
         <div>
           <div class="sec-label">GGUF Files Found (${ggufs.length})</div>
-          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
-            ${shownFiles.map(f => {
-              const isVision = isVisionFn(f.rfilename);
-              const isDraft = isDraftFn(f.rfilename);
-              const sh = parseShard(f.rfilename);
-              const ff = estimateFitForBytes(fileSize(f));
-              const q = extractQuant(f.rfilename);
-              const badgeHtml = isVision
-                ? `<span class="badge fit-check">VISION ADD-ON</span>`
-                : isDraft
-                ? `<span class="badge fit-check">DRAFT ADD-ON</span>`
-                : sh
-                ? `<span class="badge fit-large">SHARD ${sh.idx}/${sh.tot}</span>`
-                : `<span class="badge ${fitClass(ff.fit)}">${esc(ff.fit)}</span>`;
-              const btnHtml = (isVision || isDraft || sh)
-                ? ''
-                : `<button class="btn primary" style="padding:4px 10px;font-size:11.5px;" data-hf-repo="${esc(repo)}" data-hf-quant="${esc(q)}" data-hf-file="${esc(f.rfilename)}" ${state.busyInstall ? 'disabled' : ''}>Install</button>`;
-              return `<div class="file-row"><span class="fname">${esc(f.rfilename)}</span><span style="display:flex;align-items:center;gap:8px;white-space:nowrap;"><span style="color:var(--muted)">${ff.gb.toFixed(1)} GB</span>${badgeHtml}${btnHtml}</span></div>`;
-            }).join('')}
-            ${hiddenCount > 0 ? `<div style="font-size:12px;color:var(--muted);padding:4px 2px;">...and ${hiddenCount} more files (larger quants or add-ons) on Hugging Face.</div>` : ''}
-          </div>
+          ${shownPrimary.length ? `
+            <div class="file-group-head">${modelFiles.length ? 'Main Model Downloads — Pick One to Install' : 'Split Model Files (Multi-Part)'}</div>
+            <div class="file-group-note">${modelFiles.length
+              ? 'You only need ONE main model file below. Lower numbers like Q4 are smaller & faster; higher numbers like Q8 are bigger & slightly sharper.'
+              : 'This large model is split across multiple shard files. Use one of the Install Commands below so all parts download together.'}</div>
+            <div style="display:flex;flex-direction:column;gap:7px;">
+              ${shownPrimary.map(renderFileRow).join('')}
+              ${hiddenPrimary > 0 ? `<div style="font-size:12px;color:var(--muted);padding:4px 2px;">...and ${hiddenPrimary} more main model versions on Hugging Face.</div>` : ''}
+            </div>
+          ` : ''}
+          ${shownAddons.length ? `
+            <div class="file-group-head" style="margin-top:12px;">Optional Add-ons &amp; Extras — No Separate Install Needed</div>
+            <div class="file-group-note">These extra files cannot run by themselves. Vision add-ons are handled automatically by Ollama &amp; LM Studio; adapters and draft helpers are only for advanced setups.</div>
+            <div style="display:flex;flex-direction:column;gap:7px;">
+              ${shownAddons.map(renderFileRow).join('')}
+              ${hiddenAddons > 0 ? `<div style="font-size:12px;color:var(--muted);padding:4px 2px;">...and ${hiddenAddons} more extra/add-on files on Hugging Face.</div>` : ''}
+            </div>
+          ` : ''}
         </div>` : ''}
         <div>
           <div class="sec-label">Install Commands</div>

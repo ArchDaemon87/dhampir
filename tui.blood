@@ -874,7 +874,7 @@ fn check_max_scroll(s: TuiState) -> u32 {
     match s.check_report {
         .Some(rep) => {
             let start_r = check_files_start_row(rep, s.term_cols)
-            let content = start_r + (rep.files.len() * 2u64 + 6u64).to_u32()
+            let content = start_r + (rep.files.len() * 3u64 + 10u64).to_u32()
             max_scroll_for(content, vh)
         },
         .None => 0u32,
@@ -2054,23 +2054,36 @@ fn draw_check_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                         v.text("  [${chip.tok}] (${chip.kind}) - ${chip.desc}", tui.TextOptions { foreground: t_text(), wrap: true })
                     }
 
-                    v.text("GGUF FILES FOUND ($fcount) — select a standalone file and press Enter to install", tui.TextOptions { foreground: t_gold(), bold: true })
+                    v.text("GGUF FILES FOUND ($fcount) — pick ONE Main Model and press Enter to install (add-ons are optional/auto-handled)", tui.TextOptions { foreground: t_gold(), bold: true, wrap: true })
+                    let pref_idx = preferred_standalone_index(rep.files)
                     let i: u64 = 0u64
                     for f in rep.files {
                         let is_sel = i == sel_f
+                        let is_rec = match pref_idx {
+                            .Some(pi) => pi == i,
+                            .None => false,
+                        }
                         let row_bg = if is_sel { t_surface_hi() } else { t_surface() }
                         let marker = if is_sel { "> " } else { "  " }
                         let sz = format_bytes_gb(f.size_bytes)
                         let (badge, bcol) = if f.is_vision {
-                            ("VISION ADD-ON", t_gold())
+                            ("VISION ADD-ON · AUTO-HANDLED", t_gold())
+                        } else if f.is_adapter {
+                            ("ADAPTER ADD-ON · EXTRA", t_gold())
                         } else if f.is_draft {
-                            ("DRAFT ADD-ON", t_gold())
+                            ("DRAFT ADD-ON · OPTIONAL", t_gold())
                         } else if f.shard_total > 0u64 {
-                            ("SHARD ${f.shard_idx}/${f.shard_total}", t_muted())
+                            ("SPLIT MODEL ${f.shard_idx}/${f.shard_total}", t_muted())
                         } else {
                             let (ft, _, _) = evaluate_hf_file_fit(s.hw, f.size_bytes)
-                            (fit_label(ft), t_fit_color(ft))
+                            let fl = fit_label(ft)
+                            if is_rec {
+                                ("MAIN MODEL · RECOMMENDED · $fl", t_fit_color(ft))
+                            } else {
+                                ("MAIN MODEL · $fl", t_fit_color(ft))
+                            }
                         }
+                        let plain_desc = describe_hf_file_plain(f, is_rec)
                         let key = "chkf_$i"
                         v.col_keyed(key, tui.Box {
                             width: tui.Sizing.Fill,
@@ -2085,6 +2098,7 @@ fn draw_check_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                                 v.text("$marker${f.filename}", tui.TextOptions { foreground: if is_sel { t_text() } else { t_muted() }, bold: is_sel })
                                 v.text("$sz  [$badge]", tui.TextOptions { foreground: bcol, bold: true })
                             }
+                            v.text("    $plain_desc", tui.TextOptions { foreground: t_muted(), wrap: true, dim: !is_sel })
                             v.on_click(TuiMsg.CheckSelectFile { index: i })
                         }
                         i = i + 1u64
@@ -2505,8 +2519,16 @@ fn request_install_checked_file(mut s: TuiState) -> tui.Action {
             }
             let idx = tui_clamp_index(s.check_file_idx, rep.files.len())
             let f = rep.files[idx]
-            if f.is_vision || f.is_draft || f.shard_total > 0u64 {
-                s.status_msg = "Pick a standalone GGUF model file (not an add-on or shard)."
+            if f.is_vision {
+                s.status_msg = "Vision add-ons are handled automatically by Ollama/LM Studio — pick a Main Model file instead."
+                return tui.Action.Redraw
+            }
+            if f.is_adapter {
+                s.status_msg = "Adapters (LoRA) cannot run alone — pick a Main Model file instead."
+                return tui.Action.Redraw
+            }
+            if f.is_draft || f.shard_total > 0u64 {
+                s.status_msg = "Pick a standalone Main Model file (not an add-on or split shard)."
                 return tui.Action.Redraw
             }
             s.install_hf_repo = .Some(rep.repo.clone())

@@ -21,6 +21,7 @@ pub struct HfFile {
     quant: str,
     is_vision: bool,
     is_draft: bool,
+    is_adapter: bool = false,
     shard_idx: u64,
     shard_total: u64,
 }
@@ -42,6 +43,7 @@ pub fn clone_hf_file(f: HfFile) -> HfFile {
         quant: f.quant.clone(),
         is_vision: f.is_vision,
         is_draft: f.is_draft,
+        is_adapter: f.is_adapter,
         shard_idx: f.shard_idx,
         shard_total: f.shard_total,
     }
@@ -877,14 +879,26 @@ fn is_hf_vision_addon(filename: str) -> bool {
     lo.contains("mmproj") || base_lo.contains("projector")
 }
 
+fn is_hf_adapter_addon(filename: str) -> bool {
+    let lo = to_ascii_lower(filename)
+    let base_lo = to_ascii_lower(model_name_tail(filename))
+    if lo.starts_with("adapter/") || lo.contains("/adapter/")
+        || lo.starts_with("adapters/") || lo.contains("/adapters/") {
+        return true
+    }
+    base_lo.starts_with("adapter-") || base_lo.starts_with("adapter_")
+        || base_lo.contains("-adapter-") || base_lo.contains("_adapter_")
+        || base_lo.contains("-adapter.") || base_lo.contains("_adapter.")
+        || base_lo.contains("-lora-f16") || base_lo.contains("-lora-f32") || base_lo.contains("-lora-bf16")
+        || base_lo.contains("_lora_f16") || base_lo.contains("_lora_f32") || base_lo.contains("_lora_bf16")
+}
+
 fn is_hf_draft_or_addon(filename: str) -> bool {
     let lo = to_ascii_lower(filename)
     let base_lo = to_ascii_lower(model_name_tail(filename))
     if lo.starts_with("mtp/") || lo.contains("/mtp/")
         || lo.starts_with("draft/") || lo.contains("/draft/")
-        || lo.starts_with("speculative/") || lo.contains("/speculative/")
-        || lo.starts_with("adapter/") || lo.contains("/adapter/")
-        || lo.starts_with("adapters/") || lo.contains("/adapters/") {
+        || lo.starts_with("speculative/") || lo.contains("/speculative/") {
         return true
     }
     base_lo.starts_with("dspark-") || base_lo.starts_with("dspark_")
@@ -901,6 +915,93 @@ fn is_hf_draft_or_addon(filename: str) -> bool {
         || base_lo.contains("imatrix")
 }
 
+pub fn describe_hf_quant(quant: str) -> str {
+    let q = to_ascii_lower(quant.trim())
+    if q == "q4_k_m" {
+        return "4-bit balanced compression (Q4_K_M) — best all-around mix of quality, speed, and smaller size. Recommended for most users."
+    }
+    if q == "q4_k_s" {
+        return "4-bit compact compression (Q4_K_S) — slightly smaller than Q4_K_M with a tiny quality trade-off."
+    }
+    if q == "q4_k_l" || q == "q4_k_xl" || q == "ud-q4_k_xl" || q == "ud-q4_k_m" {
+        return "4-bit enhanced compression ($quant) — slightly sharper than standard Q4_K_M while staying fast."
+    }
+    if q == "iq4_xs" || q == "iq4_nl" {
+        return "Smart 4-bit compression ($quant) — saves extra memory while keeping near-Q4_K_M quality."
+    }
+    if q == "q4_0" || q == "q4_1" {
+        return "4-bit classic compression ($quant) — fast and compact, slightly simpler format than Q4_K_M."
+    }
+    if q == "q8_0" {
+        return "8-bit near-original quality (Q8_0) — almost zero compression loss, but larger download and more memory than Q4."
+    }
+    if q.starts_with("q6_") || q.starts_with("ud-q6_") {
+        return "6-bit high quality ($quant) — very close to the original model; bigger download than Q4 for a modest quality bump."
+    }
+    if q.starts_with("q5_") || q.starts_with("ud-q5_") {
+        return "5-bit higher quality ($quant) — sharper than Q4 while still much smaller than Q8."
+    }
+    if q.starts_with("q3_") || q.starts_with("iq3_") || q.starts_with("ud-q3_") || q.starts_with("ud-iq3_") {
+        return "3-bit heavy compression ($quant) — shrinks the model for tighter GPUs, with noticeable quality loss vs Q4."
+    }
+    if q.starts_with("q2_") || q.starts_with("iq2_") || q.starts_with("ud-q2_") || q.starts_with("ud-iq2_")
+        || q.starts_with("q1_") || q.starts_with("iq1_") || q.starts_with("ud-iq1_")
+        || q.starts_with("tq1_") || q.starts_with("tq2_") {
+        return "Ultra-compressed ($quant) — tiny download for tight hardware, but answers can be much less accurate."
+    }
+    if q == "f16" || q == "fp16" || q == "bf16" {
+        return "Uncompressed 16-bit full precision ($quant) — huge download meant for fine-tuning or big workstations."
+    }
+    if q == "f32" {
+        return "Uncompressed 32-bit raw weights ($quant) — massive file meant for researchers, not everyday chatting."
+    }
+    if q.starts_with("mxfp4") {
+        return "4-bit mixed-precision format ($quant) — compact and fast on modern GPUs."
+    }
+    if !quant.trim().is_empty() {
+        return "Main model ($quant) — pick ONE main model version to install."
+    }
+    "Main model — pick ONE main model file to install."
+}
+
+pub fn describe_hf_file_plain(f: HfFile, is_recommended: bool) -> str {
+    if f.is_vision {
+        return "Lets this model see images. No separate install needed — Ollama & LM Studio include it automatically with the main model."
+    }
+    if f.is_adapter {
+        return "Lightweight fine-tune layer (LoRA) that modifies a base model. Cannot run alone — skip for normal Ollama/LM Studio installs."
+    }
+    if f.is_draft {
+        return "Optional speed/calibration add-on. Cannot run by itself — skip this for normal installs."
+    }
+    if f.shard_total > 0u64 {
+        return "Part ${f.shard_idx} of ${f.shard_total} of a split model — use the Install Commands below so all parts download together."
+    }
+    let desc = describe_hf_quant(f.quant)
+    if is_recommended {
+        "Recommended pick: $desc"
+    } else {
+        desc
+    }
+}
+
+pub fn preferred_standalone_index(files: std.Vec<HfFile>) -> std.Option<u64> {
+    let first_standalone: std.Option<u64> = .None
+    let i: u64 = 0u64
+    for f in files {
+        if !f.is_vision && !f.is_draft && !f.is_adapter && f.shard_total == 0u64 {
+            if first_standalone.is_none() {
+                first_standalone = .Some(i)
+            }
+            if is_preferred_q4_name(to_ascii_lower(f.filename)) {
+                return .Some(i)
+            }
+        }
+        i = i + 1u64
+    }
+    first_standalone
+}
+
 fn is_preferred_q4_name(lo: str) -> bool {
     lo.contains("q4_k_m")
         || lo.contains("iq4_xs")
@@ -910,7 +1011,7 @@ fn is_preferred_q4_name(lo: str) -> bool {
 }
 
 fn hf_file_sort_bucket(f: HfFile) -> u64 {
-    if f.is_vision || f.is_draft {
+    if f.is_vision || f.is_draft || f.is_adapter {
         2u64
     } else if f.shard_total > 0u64 {
         1u64
@@ -939,7 +1040,8 @@ pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
             }
             if size_bytes > 50000000u64 {
                 let is_vision = is_hf_vision_addon(fname)
-                let is_draft = is_hf_draft_or_addon(fname)
+                let is_adapter = is_hf_adapter_addon(fname)
+                let is_draft = !is_adapter && is_hf_draft_or_addon(fname)
                 let (s_idx, s_tot) = parse_shard_info(fname)
                 let quant = extract_quant_from_filename(fname)
                 out.push(HfFile {
@@ -948,6 +1050,7 @@ pub fn parse_hf_repo_files(raw: str) -> std.Vec<HfFile> {
                     quant,
                     is_vision,
                     is_draft,
+                    is_adapter,
                     shard_idx: s_idx,
                     shard_total: s_tot,
                 })
@@ -985,7 +1088,7 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
     let pref_size: u64 = 0u64
     let saw_standalone = false
     for f in files {
-        if f.is_vision || f.is_draft || f.shard_total > 0u64 {
+        if f.is_vision || f.is_draft || f.is_adapter || f.shard_total > 0u64 {
             continue
         }
         let lo = to_ascii_lower(f.filename)
@@ -1008,7 +1111,7 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
     if !saw_standalone {
         let seen_prefixes = std.Vec.new<str>()
         for f in files {
-            if f.is_vision || f.is_draft || f.shard_total == 0u64 {
+            if f.is_vision || f.is_draft || f.is_adapter || f.shard_total == 0u64 {
                 continue
             }
             let pref = shard_group_prefix(f.filename)
@@ -1020,7 +1123,7 @@ pub fn build_hf_repo_report(hw: HardwareProfile, repo: str, raw_json: str) -> Hf
             let g_cnt: u64 = 0u64
             let g_tot = f.shard_total
             for f2 in files {
-                if !f2.is_vision && !f2.is_draft && f2.shard_total > 0u64 && shard_group_prefix(f2.filename) == pref {
+                if !f2.is_vision && !f2.is_draft && !f2.is_adapter && f2.shard_total > 0u64 && shard_group_prefix(f2.filename) == pref {
                     g_sum = g_sum + f2.size_bytes
                     g_cnt = g_cnt + 1u64
                 }
