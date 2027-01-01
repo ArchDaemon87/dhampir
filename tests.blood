@@ -1015,7 +1015,7 @@ test "hf file classification labels adapters, vision add-ons, and plain-English 
 }
 
 test "context memory bounds, safety cap, Ollama /api/show context_length, and num_ctx error parsing" {
-    assert parse_ollama_show_context_length("{\"model_info\":{\"qwen35.context_length\":262144}}") == .Some(262144u64)
+    assert parse_ollama_show_context_length("{\"license\":\"Copyright © 2026 — 中文 ✨\",\"model_info\":{\"qwen35.context_length\":262144}}") == .Some(262144u64)
     assert parse_ollama_show_context_length("{\"details\":{\"family\":\"qwen\"}}") is .None
 
     let (is_err, req_t, av_t) = parse_context_limit_error("Ollama error: request (7831 tokens) exceeds the available context size (4096 tokens), try increasing it")

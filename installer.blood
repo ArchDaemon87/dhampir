@@ -1502,6 +1502,7 @@ pub fn clone_context_bounds(b: ContextBounds) -> ContextBounds {
 }
 
 // Extracts `"*.context_length": <u64>` from Ollama's POST /api/show JSON response.
+// Uses pure byte comparisons so multi-byte UTF-8 characters in templates/licenses never trap.
 pub fn parse_ollama_show_context_length(body: str) -> std.Option<u64> {
     let needle = "context_length\""
     let n = body.len()
@@ -1509,27 +1510,39 @@ pub fn parse_ollama_show_context_length(body: str) -> std.Option<u64> {
     if n < m + 2u64 {
         return .None
     }
+    let first_b = needle.byte(0u64)
     let i: u64 = 0u64
     while i + m < n {
-        if body[i..i + m] == needle {
-            let p = i + m
-            while p < n && (body.byte(p) == 32u8 || body.byte(p) == 9u8 || body.byte(p) == 10u8 || body.byte(p) == 13u8) {
-                p = p + 1u64
+        if body.byte(i) == first_b {
+            let k: u64 = 1u64
+            let matched = true
+            while k < m {
+                if body.byte(i + k) != needle.byte(k) {
+                    matched = false
+                    break
+                }
+                k = k + 1u64
             }
-            if p < n && body.byte(p) == 58u8 { // ':'
-                p = p + 1u64
-                while p < n && (body.byte(p) == 32u8 || body.byte(p) == 9u8) {
+            if matched {
+                let p = i + m
+                while p < n && (body.byte(p) == 32u8 || body.byte(p) == 9u8 || body.byte(p) == 10u8 || body.byte(p) == 13u8) {
                     p = p + 1u64
                 }
-                let val: u64 = 0u64
-                let digits: u64 = 0u64
-                while p < n && body.byte(p) >= 48u8 && body.byte(p) <= 57u8 {
-                    val = val * 10u64 + (body.byte(p) - 48u8).to_u64()
-                    digits = digits + 1u64
+                if p < n && body.byte(p) == 58u8 { // ':'
                     p = p + 1u64
-                }
-                if digits > 0u64 && val >= 1024u64 && val <= 2097152u64 {
-                    return .Some(val)
+                    while p < n && (body.byte(p) == 32u8 || body.byte(p) == 9u8) {
+                        p = p + 1u64
+                    }
+                    let val: u64 = 0u64
+                    let digits: u64 = 0u64
+                    while p < n && body.byte(p) >= 48u8 && body.byte(p) <= 57u8 {
+                        val = val * 10u64 + (body.byte(p) - 48u8).to_u64()
+                        digits = digits + 1u64
+                        p = p + 1u64
+                    }
+                    if digits > 0u64 && val >= 1024u64 && val <= 2097152u64 {
+                        return .Some(val)
+                    }
                 }
             }
         }
