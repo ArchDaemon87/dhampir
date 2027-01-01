@@ -42,6 +42,7 @@ pub struct WebModel {
     huggingface_url: str,
     installed: bool,
     supports_vision: bool,
+    ctx_bounds: ContextBounds,
     default_persona: str,
     has_persona_override: bool,
 }
@@ -66,6 +67,7 @@ pub struct WebChatReq {
     soul_override: bool = false,
     soul_md: str = "",
     title: str = "",
+    num_ctx: u64 = 0u64,
 }
 
 @derive(std.Json)
@@ -74,8 +76,20 @@ pub struct WebChatResp {
     title: str,
     reply: str,
     saved_ok: bool,
+    num_ctx: u64,
     messages: std.Vec<ChatMessage>,
     sessions: std.Vec<ChatSession>,
+}
+
+@derive(std.Json)
+pub struct WebContextErrorResp {
+    error: str,
+    message: str,
+    requested_tokens: u64,
+    available_tokens: u64,
+    recommended_ctx: u64,
+    can_increase: bool,
+    bounds: ContextBounds,
 }
 
 @derive(std.Json)
@@ -159,7 +173,21 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
     for r in recs {
         let m = r.model
         let is_inst = is_model_installed(m, installed_tags)
-        let vision = model_supports_vision(m, is_inst, ollama_up)
+        let (vision_opt, live_ctx_opt): (std.Option<bool>, std.Option<u64>) = if is_inst && ollama_up {
+            detect_ollama_model_info(m.ollama_tag)
+        } else {
+            (.None, .None)
+        }
+        let vision = match vision_opt {
+            .Some(v) => v,
+            .None => model_supports_vision_heuristic(m.id, m.ollama_tag, m.name),
+        }
+        let live_ctx = match live_ctx_opt {
+            .Some(c) => c,
+            .None => 0u64,
+        }
+        let ctx_bounds = compute_context_bounds(hw, m, live_ctx)
+        let eff_ctx_k = if live_ctx >= 1024u64 { live_ctx / 1024u64 } else { m.context_k }
         models.push(WebModel {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -168,7 +196,7 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
             category: category_name(m.category),
             params_label: m.params_label.clone(),
             size: format_gb_x10(m.download_gb_x10),
-            context_k: m.context_k,
+            context_k: eff_ctx_k,
             summary: m.summary.clone(),
             best_for: m.best_for.clone(),
             tradeoff: m.tradeoff.clone(),
@@ -181,6 +209,7 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
             huggingface_url: huggingface_url(m),
             installed: is_inst,
             supports_vision: vision,
+            ctx_bounds: ctx_bounds,
             default_persona: load_effective_model_persona(data_dir, m.id),
             has_persona_override: has_model_persona_override(data_dir, m.id),
         })
@@ -521,25 +550,32 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             if clean_msgs.is_empty() {
                 return http.Response.error_json(400u16, "invalid_messages", "Messages must have user or assistant roles.")
             }
-            let (model_id, ollama_tag, display_name, vision_ok) = match find_model(body.model_id) {
+            let hw = HardwareProbe.probe()
+            let (model_spec, vision_ok, live_ctx) = match find_model(body.model_id) {
                 .Some(found) => {
-                    let v = model_supports_vision(found, true, is_ollama_running())
-                    (found.id, found.ollama_tag, found.name, v)
+                    let (vo, co): (std.Option<bool>, std.Option<u64>) = if is_ollama_running() { detect_ollama_model_info(found.ollama_tag) } else { (.None, .None) }
+                    let v = match vo { .Some(b) => b, .None => model_supports_vision_heuristic(found.id, found.ollama_tag, found.name) }
+                    let lc = match co { .Some(c) => c, .None => 0u64 }
+                    (found, v, lc)
                 },
                 .None => {
                     let raw_id = body.model_id.trim()
                     if is_safe_ollama_tag(raw_id) {
-                        let dname = clean_local_display_name(raw_id)
-                        let v = match detect_ollama_model_vision(raw_id) {
-                            .Some(b) => b,
-                            .None => model_supports_vision_heuristic(raw_id, raw_id, dname),
-                        }
-                        (raw_id.clone(), raw_id, dname, v)
+                        let synth = synthesize_local_model(raw_id)
+                        let (vo, co): (std.Option<bool>, std.Option<u64>) = if is_ollama_running() { detect_ollama_model_info(raw_id) } else { (.None, .None) }
+                        let v = match vo { .Some(b) => b, .None => model_supports_vision_heuristic(raw_id, raw_id, synth.name) }
+                        let lc = match co { .Some(c) => c, .None => 0u64 }
+                        (synth, v, lc)
                     } else {
                         return http.Response.error_json(404u16, "not_found", "Model not found.")
                     }
                 },
             }
+            let model_id = model_spec.id.clone()
+            let ollama_tag = model_spec.ollama_tag.clone()
+            let display_name = model_spec.name.clone()
+            let ctx_bounds = compute_context_bounds(hw, model_spec, live_ctx)
+            let eff_num_ctx = clamp_num_ctx(body.num_ctx, ctx_bounds)
             if history_has_images(clean_msgs) && !vision_ok {
                 return http.Response.error_json(400u16, "vision_not_supported", "$display_name doesn't support images — only documents/text. Switch to a Vision model (like Gemma 3 12B) to attach images.")
             }
@@ -558,8 +594,26 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
             let sys_prompt = build_system_prompt(chosen_persona, soul)
             let hydrated_msgs = rehydrate_attachments_for_ollama(att_dir, clean_msgs)
             let messages_with_sys = apply_system_prompt(hydrated_msgs, sys_prompt)
-            let (ok, reply) = ollama_chat_reply_result(ollama_tag, messages_with_sys)
+            let (ok, reply) = ollama_chat_reply_with_ctx(ollama_tag, messages_with_sys, eff_num_ctx)
             if !ok {
+                let (is_ctx_err, req_tok, avail_tok) = parse_context_limit_error(reply)
+                if is_ctx_err {
+                    let eff_avail = if avail_tok > 0u64 { avail_tok } else if eff_num_ctx > 0u64 { eff_num_ctx } else { ctx_bounds.default_ctx }
+                    let eff_req = if req_tok > 0u64 { req_tok } else { eff_avail + 2048u64 }
+                    let rec_ctx = recommended_ctx_for_tokens(eff_req, ctx_bounds)
+                    let can_inc = ctx_bounds.safe_max_ctx > eff_avail && ctx_bounds.safe_max_ctx >= eff_req
+                    let friendly = "Your message and attachments needed $eff_req tokens, which is larger than this chat's $eff_avail-token working memory."
+                    send_desktop_notification("Message exceeded context memory", "Needed $eff_req tokens (limit $eff_avail). Open Dhampir to raise context memory safely.", true, true)
+                    return http.Response.json(422u16, WebContextErrorResp {
+                        error: "context_limit_exceeded",
+                        message: friendly,
+                        requested_tokens: eff_req,
+                        available_tokens: eff_avail,
+                        recommended_ctx: rec_ctx,
+                        can_increase: can_inc,
+                        bounds: ctx_bounds,
+                    })
+                }
                 send_desktop_notification("Dhampir needs your attention", reply, true, true)
                 return http.Response.error_json(502u16, "ollama_error", reply)
             }
@@ -591,6 +645,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 updated_at: ts,
                 messages: clone_chat_history(full),
                 persona: chosen_persona,
+                num_ctx: eff_num_ctx,
             }
             let saved_ok = save_session(dir, sess)
             if saved_ok && body.soul_override {
@@ -603,6 +658,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
                 title: eff_title,
                 reply,
                 saved_ok,
+                num_ctx: eff_num_ctx,
                 messages: full,
                 sessions,
             })

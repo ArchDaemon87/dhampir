@@ -1013,3 +1013,63 @@ test "hf file classification labels adapters, vision add-ons, and plain-English 
     let d_vis = describe_hf_file_plain(rep.files[3], false)
     assert d_vis.contains("see images") && d_vis.contains("automatically")
 }
+
+test "context memory bounds, safety cap, Ollama /api/show context_length, and num_ctx error parsing" {
+    assert parse_ollama_show_context_length("{\"model_info\":{\"qwen35.context_length\":262144}}") == .Some(262144u64)
+    assert parse_ollama_show_context_length("{\"details\":{\"family\":\"qwen\"}}") is .None
+
+    let (is_err, req_t, av_t) = parse_context_limit_error("Ollama error: request (7831 tokens) exceeds the available context size (4096 tokens), try increasing it")
+    assert is_err && req_t == 7831u64 && av_t == 4096u64
+    let (is_err2, _, _) = parse_context_limit_error("Ollama error: model not found")
+    assert !is_err2
+
+    // 12 GB VRAM / 32 GB RAM desktop with a ~6.1 GB 9B model
+    let hw_12g = HardwareProfile {
+        ram_mb: 32768u64,
+        vram_mb: 12288u64,
+        gpu_name: "AMD Radeon RX 6700 XT",
+        gpu_vendor: GpuVendor.Amd,
+        cpu_cores: 24u64,
+        unified_memory: false,
+        disk_free_mb: 200000u64,
+        disk_total_mb: 1000000u64,
+    }
+    let m9 = synthesize_local_model("hf.co/pewdsiepie/Ajax-9B-GGUF:Q4_K_M")
+    let b = compute_context_bounds(hw_12g, m9, 262144u64)
+    assert b.default_ctx == 4096u64
+    assert b.model_max_ctx == 262144u64
+    assert b.green_max_ctx >= 16384u64
+    assert b.yellow_max_ctx >= b.green_max_ctx
+    assert b.safe_max_ctx >= b.yellow_max_ctx && b.safe_max_ctx <= 131072u64
+    assert context_zone(16384u64, b) == "green"
+    assert context_zone(b.safe_max_ctx, b) == "red"
+    // Clamping must never allow pushing past safe_max_ctx
+    assert clamp_num_ctx(999999u64, b) == b.safe_max_ctx
+    assert clamp_num_ctx(0u64, b) == 0u64
+    // Recommended context for 7831 tokens lands cleanly in green zone
+    let rec = recommended_ctx_for_tokens(7831u64, b)
+    assert rec >= 12288u64 && rec <= b.green_max_ctx
+
+    // Modest 8 GB RAM CPU-only laptop running an 8B model must stay tightly capped
+    let hw_8g = HardwareProfile {
+        ram_mb: 8192u64,
+        vram_mb: 0u64,
+        gpu_name: "Integrated",
+        gpu_vendor: GpuVendor.Intel,
+        cpu_cores: 8u64,
+        unified_memory: false,
+        disk_free_mb: 50000u64,
+        disk_total_mb: 256000u64,
+    }
+    let m8 = synthesize_local_model("llama3.1:8b")
+    let b_small = compute_context_bounds(hw_8g, m8, 131072u64)
+    assert b_small.safe_max_ctx <= 8192u64
+
+    // Verify Ollama payload emits options.num_ctx only when requested
+    let msgs = std.Vec.new<ChatMessage>()
+    msgs.push(ChatMessage { role: "user", content: "hi" })
+    let p_def = build_ollama_chat_payload_with_ctx("llama3.1:8b", msgs, 0u64)
+    assert !p_def.contains("num_ctx")
+    let p_16k = build_ollama_chat_payload_with_ctx("llama3.1:8b", msgs, 16384u64)
+    assert p_16k.contains("\"options\":{\"num_ctx\":16384}")
+}

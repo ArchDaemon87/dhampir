@@ -1478,15 +1478,75 @@ pub fn parse_ollama_show_vision(body: str) -> std.Option<bool> {
     .None
 }
 
-// Queries Ollama's local POST /api/show for a single model's vision capability.
-pub fn detect_ollama_model_vision(tag: str) -> std.Option<bool> needs { std.sys.Net } {
+@derive(std.Json, std.Eq)
+pub struct ContextBounds {
+    default_ctx: u64,
+    model_max_ctx: u64,
+    safe_max_ctx: u64,
+    green_max_ctx: u64,
+    yellow_max_ctx: u64,
+    base_mem_mb: u64,
+    kv_mb_per_1k: u64,
+}
+
+pub fn clone_context_bounds(b: ContextBounds) -> ContextBounds {
+    ContextBounds {
+        default_ctx: b.default_ctx,
+        model_max_ctx: b.model_max_ctx,
+        safe_max_ctx: b.safe_max_ctx,
+        green_max_ctx: b.green_max_ctx,
+        yellow_max_ctx: b.yellow_max_ctx,
+        base_mem_mb: b.base_mem_mb,
+        kv_mb_per_1k: b.kv_mb_per_1k,
+    }
+}
+
+// Extracts `"*.context_length": <u64>` from Ollama's POST /api/show JSON response.
+pub fn parse_ollama_show_context_length(body: str) -> std.Option<u64> {
+    let needle = "context_length\""
+    let n = body.len()
+    let m = needle.len()
+    if n < m + 2u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i + m < n {
+        if body[i..i + m] == needle {
+            let p = i + m
+            while p < n && (body.byte(p) == 32u8 || body.byte(p) == 9u8 || body.byte(p) == 10u8 || body.byte(p) == 13u8) {
+                p = p + 1u64
+            }
+            if p < n && body.byte(p) == 58u8 { // ':'
+                p = p + 1u64
+                while p < n && (body.byte(p) == 32u8 || body.byte(p) == 9u8) {
+                    p = p + 1u64
+                }
+                let val: u64 = 0u64
+                let digits: u64 = 0u64
+                while p < n && body.byte(p) >= 48u8 && body.byte(p) <= 57u8 {
+                    val = val * 10u64 + (body.byte(p) - 48u8).to_u64()
+                    digits = digits + 1u64
+                    p = p + 1u64
+                }
+                if digits > 0u64 && val >= 1024u64 && val <= 2097152u64 {
+                    return .Some(val)
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+// Queries Ollama's local POST /api/show once for both vision support and native context length.
+pub fn detect_ollama_model_info(tag: str) -> (std.Option<bool>, std.Option<u64>) needs { std.sys.Net } {
     let clean = tag.trim()
     if clean.is_empty() {
-        return .None
+        return (.None, .None)
     }
     let timeout = std.os.Timespec { sec: 1i64, nsec: 0i64 }
     let fd = try { std.sys.Net.connect(ollama_addr(), .Some(timeout))? } catch {
-        std.sys.IoError { .. } => return .None,
+        std.sys.IoError { .. } => return (.None, .None),
     }
     defer std.sys.Net.close_quiet(move fd)
 
@@ -1499,7 +1559,7 @@ pub fn detect_ollama_model_vision(tag: str) -> std.Option<bool> needs { std.sys.
         std.sys.IoError { .. } => false,
     }
     if !sent {
-        return .None
+        return (.None, .None)
     }
     let chunk = std.bytes.Bytes.with_capacity(4096u64)
     let resp = std.bytes.Bytes.new()
@@ -1517,10 +1577,10 @@ pub fn detect_ollama_model_vision(tag: str) -> std.Option<bool> needs { std.sys.
     }
     let (headers, body_bytes) = match split_http_headers_bytes(resp) {
         .Some(pair) => pair,
-        .None => return .None,
+        .None => return (.None, .None),
     }
     if !headers.is_empty() && !http_status_is_ok(headers) {
-        return .None
+        return (.None, .None)
     }
     let decoded = if is_chunked_headers(headers) {
         decode_chunked_bytes(body_bytes)
@@ -1528,7 +1588,13 @@ pub fn detect_ollama_model_vision(tag: str) -> std.Option<bool> needs { std.sys.
         body_bytes
     }
     let body = std.text.from_utf8_lossy(decoded.view_of())
-    parse_ollama_show_vision(body)
+    (parse_ollama_show_vision(body), parse_ollama_show_context_length(body))
+}
+
+// Queries Ollama's local POST /api/show for a single model's vision capability.
+pub fn detect_ollama_model_vision(tag: str) -> std.Option<bool> needs { std.sys.Net } {
+    let (v, _) = detect_ollama_model_info(tag)
+    v
 }
 
 pub fn model_supports_vision(m: ModelSpec, installed: bool, ollama_up: bool) -> bool needs { std.sys.Net } {
@@ -1538,6 +1604,165 @@ pub fn model_supports_vision(m: ModelSpec, installed: bool, ollama_up: bool) -> 
         }
     }
     model_supports_vision_heuristic(m.id, m.ollama_tag, m.name)
+}
+
+fn floor_ctx_step(tokens: u64) -> u64 {
+    (tokens / 1024u64) * 1024u64
+}
+
+// Calculates safe hardware-aware context window zones (Green = full GPU fast,
+// Yellow = tight VRAM, Red = spilling into RAM, hard-capped at safe_max_ctx).
+pub fn compute_context_bounds(hw: HardwareProfile, m: ModelSpec, live_max_ctx: u64) -> ContextBounds {
+    let model_max_ctx = if live_max_ctx >= 2048u64 {
+        live_max_ctx
+    } else if m.context_k > 0u64 {
+        m.context_k * 1024u64
+    } else {
+        32768u64
+    }
+    let weight_mb = if m.download_gb_x10 > 0u64 {
+        (m.download_gb_x10 * 1024u64) / 10u64
+    } else {
+        4096u64
+    }
+    let base_mem_mb = weight_mb + 650u64
+    let kv_mb_per_1k = if weight_mb <= 3500u64 {
+        96u64
+    } else if weight_mb <= 7500u64 {
+        150u64
+    } else if weight_mb <= 12000u64 {
+        195u64
+    } else {
+        270u64
+    }
+
+    let usable_gpu_mb = if hw.unified_memory {
+        (hw.ram_mb * 75u64) / 100u64
+    } else {
+        hw.vram_mb
+    }
+    let ram_reserve_mb = if hw.ram_mb >= 16384u64 { 4096u64 } else { 2048u64 }
+    let ram_minus_res = if hw.ram_mb > ram_reserve_mb { hw.ram_mb - ram_reserve_mb } else { hw.ram_mb / 2u64 }
+    let ram_80_pct = (hw.ram_mb * 80u64) / 100u64
+    let safe_ram_mb = if ram_minus_res < ram_80_pct { ram_minus_res } else { ram_80_pct }
+    let safe_pool_mb = if usable_gpu_mb > safe_ram_mb { usable_gpu_mb } else { safe_ram_mb }
+
+    let max_kv_mb = if safe_pool_mb > base_mem_mb { safe_pool_mb - base_mem_mb } else { 0u64 }
+    let hw_cap_raw = floor_ctx_step((max_kv_mb * 1024u64) / kv_mb_per_1k)
+    let hard_ceiling = if model_max_ctx < 131072u64 { model_max_ctx } else { 131072u64 }
+    let safe_max = if hw_cap_raw < hard_ceiling { hw_cap_raw } else { hard_ceiling }
+    let default_ctx = if model_max_ctx < 4096u64 { model_max_ctx } else { 4096u64 }
+    let safe_max_ctx = if safe_max < default_ctx { default_ctx } else { safe_max }
+
+    let green_max_ctx: u64 = 0u64
+    let yellow_max_ctx: u64 = 0u64
+    if usable_gpu_mb > 0u64 {
+        let g_budget = if usable_gpu_mb > base_mem_mb + 1400u64 { usable_gpu_mb - base_mem_mb - 1400u64 } else { 0u64 }
+        let y_budget = if usable_gpu_mb > base_mem_mb + 250u64 { usable_gpu_mb - base_mem_mb - 250u64 } else { 0u64 }
+        let g_raw = floor_ctx_step((g_budget * 1024u64) / kv_mb_per_1k)
+        let y_raw = floor_ctx_step((y_budget * 1024u64) / kv_mb_per_1k)
+        green_max_ctx = if g_raw > safe_max_ctx { safe_max_ctx } else { g_raw }
+        yellow_max_ctx = if y_raw > safe_max_ctx { safe_max_ctx } else { y_raw }
+    } else {
+        let g_pool = (hw.ram_mb * 55u64) / 100u64
+        let y_pool = (hw.ram_mb * 70u64) / 100u64
+        let g_budget = if g_pool > base_mem_mb { g_pool - base_mem_mb } else { 0u64 }
+        let y_budget = if y_pool > base_mem_mb { y_pool - base_mem_mb } else { 0u64 }
+        let g_raw = floor_ctx_step((g_budget * 1024u64) / kv_mb_per_1k)
+        let y_raw = floor_ctx_step((y_budget * 1024u64) / kv_mb_per_1k)
+        green_max_ctx = if g_raw > safe_max_ctx { safe_max_ctx } else { g_raw }
+        yellow_max_ctx = if y_raw > safe_max_ctx { safe_max_ctx } else { y_raw }
+    }
+    if yellow_max_ctx < green_max_ctx {
+        yellow_max_ctx = green_max_ctx
+    }
+
+    ContextBounds {
+        default_ctx,
+        model_max_ctx,
+        safe_max_ctx,
+        green_max_ctx,
+        yellow_max_ctx,
+        base_mem_mb,
+        kv_mb_per_1k,
+    }
+}
+
+pub fn clamp_num_ctx(requested: u64, bounds: ContextBounds) -> u64 {
+    if requested == 0u64 {
+        return 0u64
+    }
+    let min_v: u64 = 2048u64
+    let v = if requested < min_v { min_v } else { requested }
+    if v > bounds.safe_max_ctx { bounds.safe_max_ctx } else { v }
+}
+
+pub fn context_est_mem_mb(num_ctx: u64, bounds: ContextBounds) -> u64 {
+    let eff = if num_ctx == 0u64 { bounds.default_ctx } else { num_ctx }
+    bounds.base_mem_mb + (eff * bounds.kv_mb_per_1k) / 1024u64
+}
+
+pub fn context_zone(num_ctx: u64, bounds: ContextBounds) -> str {
+    let eff = if num_ctx == 0u64 { bounds.default_ctx } else { num_ctx }
+    if bounds.green_max_ctx > 0u64 && eff <= bounds.green_max_ctx {
+        "green"
+    } else if bounds.yellow_max_ctx > 0u64 && eff <= bounds.yellow_max_ctx {
+        "yellow"
+    } else {
+        "red"
+    }
+}
+
+pub fn recommended_ctx_for_tokens(needed_tokens: u64, bounds: ContextBounds) -> u64 {
+    let target = needed_tokens + 1536u64 // leave room for the model's reply
+    let steps = std.Vec.new<u64>()
+    steps.push(4096u64)
+    steps.push(8192u64)
+    steps.push(12288u64)
+    steps.push(16384u64)
+    steps.push(24576u64)
+    steps.push(32768u64)
+    steps.push(49152u64)
+    steps.push(65536u64)
+    steps.push(98304u64)
+    steps.push(131072u64)
+    for st in steps {
+        if st >= target && st <= bounds.safe_max_ctx {
+            return st
+        }
+    }
+    bounds.safe_max_ctx
+}
+
+fn find_first_u64_after(s: str, start: u64) -> (u64, u64) {
+    let n = s.len()
+    let i = start
+    while i < n && !(s.byte(i) >= 48u8 && s.byte(i) <= 57u8) {
+        i = i + 1u64
+    }
+    let val: u64 = 0u64
+    let digits: u64 = 0u64
+    while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 {
+        val = val * 10u64 + (s.byte(i) - 48u8).to_u64()
+        digits = digits + 1u64
+        i = i + 1u64
+    }
+    if digits == 0u64 { (0u64, n) } else { (val, i) }
+}
+
+// Detects Ollama context-length errors such as:
+// "Ollama error: request (7831 tokens) exceeds the available context size (4096 tokens), try increasing it"
+pub fn parse_context_limit_error(err: str) -> (bool, u64, u64) {
+    let lo = to_ascii_lower(err)
+    let is_ctx = (lo.contains("context size") && lo.contains("exceed"))
+        || (lo.contains("context length") && (lo.contains("exceed") || lo.contains("too long")))
+        || lo.contains("exceeds the available context")
+    if !is_ctx {
+        return (false, 0u64, 0u64)
+    }
+    let (n1, p1) = find_first_u64_after(lo, 0u64)
+    let (n2, _) = find_first_u64_after(lo, p1)
+    (true, n1, n2)
 }
 
 pub fn json_escape(s: str) -> str {
@@ -1605,11 +1830,17 @@ pub fn parse_ollama_chat_reply_result(body: str) -> (bool, str) {
     (false, "Could not parse Ollama's reply. Try again or re-check the model.")
 }
 
-fn build_ollama_chat_payload(tag: str, history: std.Vec<ChatMessage>) -> str {
+fn build_ollama_chat_payload_with_ctx(tag: str, history: std.Vec<ChatMessage>, num_ctx: u64) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"model\":\"")
     out.push_str(json_escape(tag))
-    out.push_str("\",\"stream\":false,\"messages\":[")
+    out.push_str("\",\"stream\":false")
+    if num_ctx >= 1024u64 {
+        out.push_str(",\"options\":{\"num_ctx\":")
+        out.push_str("$num_ctx")
+        out.push_str("}")
+    }
+    out.push_str(",\"messages\":[")
     let i: u64 = 0u64
     for msg in history {
         if i > 0u64 {
@@ -1649,9 +1880,13 @@ fn build_ollama_chat_payload(tag: str, history: std.Vec<ChatMessage>) -> str {
     try { out.to_str()? } catch { std.Malformed { .. } => "" }
 }
 
-// Sends the conversation to Ollama's local /api/chat endpoint.
+fn build_ollama_chat_payload(tag: str, history: std.Vec<ChatMessage>) -> str {
+    build_ollama_chat_payload_with_ctx(tag, history, 0u64)
+}
+
+// Sends the conversation to Ollama's local /api/chat endpoint with optional num_ctx.
 // Returns (true, reply) on success or (false, error_message) on failure.
-pub fn ollama_chat_reply_result(tag: str, history: std.Vec<ChatMessage>) -> (bool, str) needs { std.sys.Net, std.sys.Process, std.sys.Clock } {
+pub fn ollama_chat_reply_with_ctx(tag: str, history: std.Vec<ChatMessage>, num_ctx: u64) -> (bool, str) needs { std.sys.Net, std.sys.Process, std.sys.Clock } {
     if !ensure_ollama_running_quiet() {
         return (false, "Could not reach Ollama. Make sure Ollama is installed and try again.")
     }
@@ -1661,7 +1896,7 @@ pub fn ollama_chat_reply_result(tag: str, history: std.Vec<ChatMessage>) -> (boo
     }
     defer std.sys.Net.close_quiet(move fd)
 
-    let payload = build_ollama_chat_payload(tag, history)
+    let payload = build_ollama_chat_payload_with_ctx(tag, history, num_ctx)
     let req = "POST /api/chat HTTP/1.0\r\nHost: 127.0.0.1:11434\r\nContent-Type: application/json\r\nContent-Length: ${payload.len()}\r\nConnection: close\r\n\r\n$payload"
     let sent = try {
         std.sys.Net.send(fd, req)?
@@ -1721,6 +1956,10 @@ pub fn ollama_chat_reply_result(tag: str, history: std.Vec<ChatMessage>) -> (boo
         return (false, "Ollama returned an error response. Make sure this model is downloaded first.")
     }
     parse_ollama_chat_reply_result(body)
+}
+
+pub fn ollama_chat_reply_result(tag: str, history: std.Vec<ChatMessage>) -> (bool, str) needs { std.sys.Net, std.sys.Process, std.sys.Clock } {
+    ollama_chat_reply_with_ctx(tag, history, 0u64)
 }
 
 pub fn run_model_chat(b: Backend, m: ModelSpec) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Stdio, std.sys.Clock } {

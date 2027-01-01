@@ -8,6 +8,7 @@ pub struct ChatSession {
     updated_at: u64,
     messages: std.Vec<ChatMessage>,
     persona: str = "",
+    num_ctx: u64 = 0u64,
 }
 
 pub fn clone_chat_history(hist: std.Vec<ChatMessage>) -> std.Vec<ChatMessage> {
@@ -39,6 +40,7 @@ pub fn clone_session(s: ChatSession) -> ChatSession {
         updated_at: s.updated_at,
         messages: clone_chat_history(s.messages),
         persona: s.persona.clone(),
+        num_ctx: s.num_ctx,
     }
 }
 
@@ -249,6 +251,7 @@ pub fn rename_session(dir: str, id: str, new_title: str) -> bool needs { std.sys
                 updated_at: sess.updated_at,
                 messages: sess.messages,
                 persona: sess.persona,
+                num_ctx: sess.num_ctx,
             }
             save_session(dir, updated)
         },
@@ -266,6 +269,7 @@ pub fn update_session_persona(dir: str, id: str, preset_id: str) -> bool needs {
                 updated_at: sess.updated_at,
                 messages: sess.messages,
                 persona: preset_id.clone(),
+                num_ctx: sess.num_ctx,
             }
             save_session(dir, updated)
         },

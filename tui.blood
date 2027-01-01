@@ -27,6 +27,7 @@ pub enum WorkerJob {
         soul_override: bool,
         soul_md: str,
         title: str,
+        num_ctx: u64,
         history: std.Vec<ChatMessage>,
     },
     RenameSession {
@@ -116,6 +117,10 @@ pub enum TuiMsg {
         msg: str,
         att: std.Option<ChatAttachment>,
     },
+    ToggleChatCtx,
+    StepChatCtx { delta: i64 },
+    ResetChatCtx,
+    ApplyAndRetryCtx,
     SendChat,
     ChatReply {
         chat_gen: u64,
@@ -123,8 +128,12 @@ pub enum TuiMsg {
         text: str,
         session_id: str,
         title: str,
+        num_ctx: u64,
         saved_ok: bool,
         saved_session: std.Option<ChatSession>,
+        ctx_err_req: u64,
+        ctx_err_avail: u64,
+        ctx_bounds: std.Option<ContextBounds>,
     },
     ToggleSearch,
     ToggleHfTyping,
@@ -197,6 +206,12 @@ pub struct TuiState {
     chat_soul_editing: bool,
     chat_soul_override: bool,
     chat_soul_md: str,
+    chat_num_ctx: u64,
+    chat_ctx_editing: bool,
+    chat_ctx_draft: u64,
+    chat_ctx_bounds: ContextBounds,
+    chat_ctx_err_req: u64,
+    chat_ctx_err_avail: u64,
     active_chat_gen: u64,
     chat_input: str,
     chat_cursor: u64,
@@ -1121,6 +1136,15 @@ fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
             s.chat_soul_editing = false
             s.chat_soul_override = false
             s.chat_soul_md = ""
+            s.chat_num_ctx = 0u64
+            s.chat_ctx_editing = false
+            s.chat_ctx_draft = 4096u64
+            s.chat_ctx_err_req = 0u64
+            s.chat_ctx_err_avail = 0u64
+            s.chat_ctx_bounds = match find_model(mid) {
+                .Some(m) => compute_context_bounds(s.hw, m, 0u64),
+                .None => compute_context_bounds(s.hw, synthesize_local_model(mid), 0u64),
+            }
             s.chat_history.clear()
             s.chat_scroll_y = 0u32
             s.dragging_scrollbar = false
@@ -1167,6 +1191,15 @@ fn resume_session_at(mut s: TuiState, index: u64) -> tui.Action {
         s.chat_soul_editing = false
         s.chat_soul_override = false
         s.chat_soul_md = ""
+        s.chat_num_ctx = sess.num_ctx
+        s.chat_ctx_editing = false
+        s.chat_ctx_draft = if sess.num_ctx > 0u64 { sess.num_ctx } else { 4096u64 }
+        s.chat_ctx_err_req = 0u64
+        s.chat_ctx_err_avail = 0u64
+        s.chat_ctx_bounds = match find_model(sess.model_id) {
+            .Some(m) => compute_context_bounds(s.hw, m, 0u64),
+            .None => compute_context_bounds(s.hw, synthesize_local_model(sess.model_id), 0u64),
+        }
         s.pending_jobs.push(WorkerJob.LoadChatSoul {
             chat_gen: s.active_chat_gen,
             model_id: sess.model_id,
@@ -1537,12 +1570,86 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                 }
             }
             v.row(tui.Box { gap: 1u8 }) { mut v =>
+                let ctx_eff = if s.chat_num_ctx > 0u64 { s.chat_num_ctx } else { s.chat_ctx_bounds.default_ctx }
+                let ctx_k = ctx_eff / 1024u64
                 action_pill(mut v, "btn_chat_attach", if s.chat_pending_atts.is_empty() { "Attach (Ctrl+A)" } else { "Attach (${s.chat_pending_atts.len()})" }, s.chat_attach_editing, TuiMsg.ToggleChatAttach)
+                action_pill(mut v, "btn_chat_ctx", "Ctx:${ctx_k}K (Ctrl+K)", s.chat_ctx_editing, TuiMsg.ToggleChatCtx)
                 action_pill(mut v, "btn_chat_title", "Name (Ctrl+N)", s.chat_title_editing, TuiMsg.ToggleChatTitle)
                 action_pill(mut v, "btn_chat_style", "Style: $style_name (Ctrl+P)", false, TuiMsg.CycleChatPersona)
                 action_pill(mut v, "btn_chat_soul", if s.chat_soul_override { "SOUL.md * (Ctrl+O)" } else { "SOUL.md (Ctrl+O)" }, s.chat_soul_editing, TuiMsg.ToggleChatSoul)
                 action_pill(mut v, "btn_clear_chat", "New Chat", false, TuiMsg.ClearChat)
                 action_pill(mut v, "btn_back_browse", "Models (Esc)", true, TuiMsg.SwitchScreen { screen: TuiScreen.Browse })
+            }
+        }
+
+        if s.chat_ctx_editing {
+            let b = s.chat_ctx_bounds
+            let min_c = if b.safe_max_ctx < 4096u64 { b.safe_max_ctx } else { 4096u64 }
+            let max_c = if b.safe_max_ctx < min_c { min_c } else { b.safe_max_ctx }
+            let cur_c = if s.chat_ctx_draft < min_c { min_c } else if s.chat_ctx_draft > max_c { max_c } else { s.chat_ctx_draft }
+            let z = context_zone(cur_c, b)
+            let z_col = if z == "green" { t_fit_color(FitTier.GreatFit) } else if z == "yellow" { t_gold() } else { t_accent() }
+            let est_mb = context_est_mem_mb(cur_c, b)
+            let est_s = format_mem_gb(est_mb)
+            let cur_k = cur_c / 1024u64
+            let cap_k = max_c / 1024u64
+            let g_k = b.green_max_ctx / 1024u64
+            let y_k = b.yellow_max_ctx / 1024u64
+            let slots: u64 = 30u64
+            let span = if max_c > min_c { max_c - min_c } else { 1u64 }
+            let pos = if max_c <= min_c { 0u64 } else { ((cur_c - min_c) * (slots - 1u64)) / span }
+            let bar_b = std.bytes.Bytes.new()
+            bar_b.push_str("[")
+            let si: u64 = 0u64
+            while si < slots {
+                if si == pos {
+                    bar_b.push_str("#")
+                } else if si < pos {
+                    bar_b.push_str("=")
+                } else {
+                    bar_b.push_str("-")
+                }
+                si = si + 1u64
+            }
+            bar_b.push_str("]")
+            let bar_str = try { bar_b.to_str()? } catch { std.Malformed { .. } => "[=====]" }
+            v.col(tui.Box {
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Hug,
+                background: t_surface_hi(),
+                border: tui.Border.Rounded,
+                border_color: z_col,
+                padding: tui.Insets { left: 2u8, right: 2u8, top: 1u8, bottom: 1u8 },
+                gap: 0u8,
+            }) { mut v =>
+                v.row(tui.Box { width: tui.Sizing.Fill, justify: tui.Justify.SpaceBetween }) { mut v =>
+                    v.text("CONTEXT MEMORY: ${cur_c} tokens (${cur_k}K) | Est. ~${est_s} | Hard Cap: ${cap_k}K", tui.TextOptions { foreground: z_col, bold: true })
+                    v.text("Left/Right: Adjust | Enter: Apply | Esc: Close", tui.TextOptions { foreground: t_muted() })
+                }
+                if s.chat_ctx_err_req > 0u64 {
+                    v.text("What happened: Your message + files needed ${s.chat_ctx_err_req} tokens (limit was ${s.chat_ctx_err_avail}). Ollama defaults to 4K to save GPU memory.", tui.TextOptions { foreground: t_text(), wrap: true })
+                } else {
+                    v.text("Context is working memory (chat history + attached files + reply). Higher remembers more but uses more VRAM/RAM.", tui.TextOptions { foreground: t_muted(), wrap: true })
+                }
+                v.text("Slider: $bar_str  (Green <= ${g_k}K Full GPU | Yellow <= ${y_k}K Tight VRAM | Red <= ${cap_k}K RAM Spillover)", tui.TextOptions { foreground: z_col, bold: true, wrap: true })
+                let z_warn = if z == "green" {
+                    "GREEN (Fast & Safe): Fits comfortably in GPU VRAM with room to spare."
+                } else if z == "yellow" {
+                    "YELLOW (Tight VRAM): Leaves little GPU headroom; close heavy apps or expect slight slowdowns."
+                } else {
+                    "RED (Spills into System RAM): Exceeds GPU VRAM — noticeably slower replies & heavy RAM use. Hard-capped at ${cap_k}K to protect your PC."
+                }
+                v.text(z_warn, tui.TextOptions { foreground: z_col, wrap: true })
+                v.row(tui.Box { gap: 1u8 }) { mut v =>
+                    action_pill(mut v, "btn_ctx_dec", "-4K (Left)", false, TuiMsg.StepChatCtx { delta: -4096i64 })
+                    action_pill(mut v, "btn_ctx_inc", "+4K (Right)", false, TuiMsg.StepChatCtx { delta: 4096i64 })
+                    action_pill(mut v, "btn_ctx_rst", "Reset 4K", false, TuiMsg.ResetChatCtx)
+                    if s.chat_ctx_err_req > 0u64 && cur_c >= s.chat_ctx_err_req {
+                        action_pill(mut v, "btn_ctx_retry", "Apply ${cur_k}K & Retry (Enter)", true, TuiMsg.ApplyAndRetryCtx)
+                    } else {
+                        action_pill(mut v, "btn_ctx_ok", "Apply & Close (Enter)", true, TuiMsg.ToggleChatCtx)
+                    }
+                }
             }
         }
 
@@ -1758,7 +1865,7 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             height: tui.Sizing.Hug,
             padding: tui.Insets { left: 1u8, right: 1u8, top: 0u8, bottom: 0u8 },
         }) { mut v =>
-            v.text("Enter: Send | Ctrl+A: Attach | Ctrl+N: Name | Ctrl+P: Style | Ctrl+O: SOUL.md | Ctrl+U: Clear | Esc: Back", tui.TextOptions { foreground: t_muted() })
+            v.text("Enter: Send | Ctrl+A: Attach | Ctrl+K: Context | Ctrl+N: Name | Ctrl+P: Style | Ctrl+O: SOUL.md | Esc: Back", tui.TextOptions { foreground: t_muted() })
         }
     }
 }
@@ -2440,6 +2547,7 @@ fn dispatch_chat_send(mut s: TuiState) -> tui.Action {
         soul_override: s.chat_soul_override,
         soul_md: s.chat_soul_md.clone(),
         title: s.chat_title.clone(),
+        num_ctx: s.chat_num_ctx,
         history: clone_chat_history(s.chat_history),
     })
     tui.Action.Redraw
@@ -2468,6 +2576,7 @@ fn switch_to_screen(mut s: TuiState, target: TuiScreen) -> tui.Action {
     s.confirm_delete_model_id = .None
     s.chat_title_editing = false
     s.chat_attach_editing = false
+    s.chat_ctx_editing = false
     s.history_rename_id = .None
     s.status_msg = ""
     if target == TuiScreen.Chat && s.chat_model_id.is_none() {
@@ -2676,6 +2785,11 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             s.chat_soul_editing = false
             s.chat_soul_override = false
             s.chat_soul_md = ""
+            s.chat_num_ctx = 0u64
+            s.chat_ctx_editing = false
+            s.chat_ctx_draft = 4096u64
+            s.chat_ctx_err_req = 0u64
+            s.chat_ctx_err_avail = 0u64
             s.chat_history.clear()
             s.chat_scroll_y = 0u32
             s.waiting_reply = false
@@ -2862,14 +2976,71 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             }
             tui.Action.Redraw
         },
+        TuiMsg.ToggleChatCtx => {
+            if s.chat_ctx_editing {
+                let min_c = if s.chat_ctx_bounds.safe_max_ctx < 4096u64 { s.chat_ctx_bounds.safe_max_ctx } else { 4096u64 }
+                let clamped = clamp_num_ctx(s.chat_ctx_draft, s.chat_ctx_bounds)
+                s.chat_num_ctx = if clamped <= min_c { 0u64 } else { clamped }
+                s.chat_ctx_editing = false
+                let eff_k = (if s.chat_num_ctx > 0u64 { s.chat_num_ctx } else { min_c }) / 1024u64
+                s.status_msg = "Context Memory set to ${eff_k}K for this chat."
+            } else {
+                s.chat_title_editing = false
+                s.chat_soul_editing = false
+                s.chat_attach_editing = false
+                s.chat_ctx_editing = true
+                let def_c = if s.chat_num_ctx > 0u64 { s.chat_num_ctx } else { s.chat_ctx_bounds.default_ctx }
+                s.chat_ctx_draft = def_c
+                s.status_msg = "Use Left/Right to adjust Context Memory safely (Enter to apply, Esc to close)."
+            }
+            tui.Action.Redraw
+        },
+        TuiMsg.StepChatCtx { delta } => {
+            let min_c = if s.chat_ctx_bounds.safe_max_ctx < 4096u64 { s.chat_ctx_bounds.safe_max_ctx } else { 4096u64 }
+            let max_c = if s.chat_ctx_bounds.safe_max_ctx < min_c { min_c } else { s.chat_ctx_bounds.safe_max_ctx }
+            let cur = if s.chat_ctx_draft < min_c { min_c } else { s.chat_ctx_draft }
+            let next = if delta < 0i64 {
+                let mag = (-delta).to_u64()
+                if cur > min_c + mag { cur - mag } else { min_c }
+            } else {
+                let mag = delta.to_u64()
+                if cur + mag < max_c { cur + mag } else { max_c }
+            }
+            s.chat_ctx_draft = next
+            tui.Action.Redraw
+        },
+        TuiMsg.ResetChatCtx => {
+            s.chat_num_ctx = 0u64
+            s.chat_ctx_draft = s.chat_ctx_bounds.default_ctx
+            s.status_msg = "Context Memory reset to 4K default."
+            tui.Action.Redraw
+        },
+        TuiMsg.ApplyAndRetryCtx => {
+            let clamped = clamp_num_ctx(s.chat_ctx_draft, s.chat_ctx_bounds)
+            s.chat_num_ctx = clamped
+            s.chat_ctx_editing = false
+            s.chat_ctx_err_req = 0u64
+            s.chat_ctx_err_avail = 0u64
+            dispatch_chat_send(mut s)
+        },
         TuiMsg.SendChat => dispatch_chat_send(mut s),
-        TuiMsg.ChatReply { chat_gen, ok, text, session_id, title, saved_ok, saved_session } => {
+        TuiMsg.ChatReply { chat_gen, ok, text, session_id, title, num_ctx, saved_ok, saved_session, ctx_err_req, ctx_err_avail, ctx_bounds } => {
             if saved_session is .Some(sess) {
                 upsert_saved_session(mut s.saved_sessions, move sess)
             }
             if chat_gen == s.active_chat_gen {
                 s.waiting_reply = false
+                if ctx_bounds is .Some(cb) {
+                    s.chat_ctx_bounds = cb
+                }
                 if ok {
+                    s.chat_ctx_err_req = 0u64
+                    s.chat_ctx_err_avail = 0u64
+                    s.chat_ctx_editing = false
+                    if num_ctx > 0u64 {
+                        s.chat_num_ctx = num_ctx
+                        s.chat_ctx_draft = num_ctx
+                    }
                     if !session_id.is_empty() {
                         s.chat_session_id = session_id
                     }
@@ -2897,6 +3068,15 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                     }
                     let max_s = estimate_chat_max_scroll(s.chat_history, false, s.term_cols, s.term_rows)
                     s.chat_scroll_y = clamp_scroll(s.chat_scroll_y, max_s)
+                    if ctx_err_req > 0u64 {
+                        s.chat_ctx_err_req = ctx_err_req
+                        s.chat_ctx_err_avail = ctx_err_avail
+                        s.chat_ctx_draft = recommended_ctx_for_tokens(ctx_err_req, s.chat_ctx_bounds)
+                        s.chat_ctx_editing = true
+                        s.chat_title_editing = false
+                        s.chat_soul_editing = false
+                        s.chat_attach_editing = false
+                    }
                     if s.screen == TuiScreen.Chat {
                         s.status_msg = text
                     }
@@ -3237,6 +3417,30 @@ fn on_event(mut s: TuiState, ev: terminal.Event, input: [u8]) -> tui.Action {
 
             // --- Chat Screen ---
             if s.screen == TuiScreen.Chat {
+                // Ctrl+K toggles inline Context Memory slider
+                if (mods & terminal.MOD_CTRL) != 0u8 && (code == 107u32 || code == 75u32) {
+                    return on_msg(mut s, TuiMsg.ToggleChatCtx)
+                }
+                if s.chat_ctx_editing {
+                    if code == terminal.KEY_LEFT || code == 45u32 { // Left or '-'
+                        return on_msg(mut s, TuiMsg.StepChatCtx { delta: -4096i64 })
+                    }
+                    if code == terminal.KEY_RIGHT || code == 43u32 || code == 61u32 { // Right or '+'/'='
+                        return on_msg(mut s, TuiMsg.StepChatCtx { delta: 4096i64 })
+                    }
+                    if code == terminal.KEY_ESCAPE {
+                        s.chat_ctx_editing = false
+                        s.status_msg = ""
+                        return tui.Action.Redraw
+                    }
+                    if is_enter_key(code) {
+                        if s.chat_ctx_err_req > 0u64 && s.chat_ctx_draft >= s.chat_ctx_err_req {
+                            return on_msg(mut s, TuiMsg.ApplyAndRetryCtx)
+                        }
+                        return on_msg(mut s, TuiMsg.ToggleChatCtx)
+                    }
+                    return tui.Action.None
+                }
                 // Ctrl+A toggles inline Attach File bar
                 if (mods & terminal.MOD_CTRL) != 0u8 && (code == 97u32 || code == 65u32) {
                     return on_msg(mut s, TuiMsg.ToggleChatAttach)
@@ -4061,6 +4265,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
     let chat_persona = default_persona.clone()
     let chat_soul_override = false
     let chat_soul_md = ""
+    let chat_num_ctx: u64 = 0u64
     let active_chat_gen: u64 = 0u64
     let chat_history = std.Vec.new<ChatMessage>()
     let chat_scroll_y: u32 = 0u32
@@ -4137,6 +4342,26 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
             chat_soul_editing: false,
             chat_soul_override,
             chat_soul_md: chat_soul_md.clone(),
+            chat_num_ctx,
+            chat_ctx_editing: false,
+            chat_ctx_draft: if chat_num_ctx > 0u64 { chat_num_ctx } else { 4096u64 },
+            chat_ctx_bounds: match chat_model_id {
+                .Some(mid) => match find_model(mid) {
+                    .Some(m) => compute_context_bounds(hw, m, 0u64),
+                    .None => compute_context_bounds(hw, synthesize_local_model(mid), 0u64),
+                },
+                .None => ContextBounds {
+                    default_ctx: 4096u64,
+                    model_max_ctx: 32768u64,
+                    safe_max_ctx: 32768u64,
+                    green_max_ctx: 16384u64,
+                    yellow_max_ctx: 24576u64,
+                    base_mem_mb: 5000u64,
+                    kv_mb_per_1k: 150u64,
+                },
+            },
+            chat_ctx_err_req: 0u64,
+            chat_ctx_err_avail: 0u64,
             active_chat_gen,
             chat_input: "",
             chat_cursor: 0u64,
@@ -4194,22 +4419,29 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                 loop {
                     let job = try { req_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
                     match move job {
-                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, soul_override, soul_md: job_soul_override, title: job_title, history } => {
+                        WorkerJob.Chat { chat_gen, session_id, model_id, tag, persona, soul_override, soul_md: job_soul_override, title: job_title, num_ctx: job_num_ctx, history } => {
                             let eff_persona = match find_persona_preset(persona) {
                                 .Some(p) => p.id,
                                 .None => load_effective_chat_persona(pdir, dir, model_id, session_id),
                             }
-                            let display_name = match find_model(model_id) {
-                                .Some(m) => m.name,
-                                .None => clean_local_display_name(model_id),
-                            }
-                            let vision_ok = match find_model(model_id) {
-                                .Some(m) => model_supports_vision(m, true, is_ollama_running()),
-                                .None => match detect_ollama_model_vision(tag) {
-                                    .Some(b) => b,
-                                    .None => model_supports_vision_heuristic(model_id, tag, display_name),
+                            let (m_spec, vision_ok, live_ctx) = match find_model(model_id) {
+                                .Some(m) => {
+                                    let (vo, co): (std.Option<bool>, std.Option<u64>) = if is_ollama_running() { detect_ollama_model_info(m.ollama_tag) } else { (.None, .None) }
+                                    let v = match vo { .Some(b) => b, .None => model_supports_vision_heuristic(m.id, m.ollama_tag, m.name) }
+                                    let lc = match co { .Some(c) => c, .None => 0u64 }
+                                    (m, v, lc)
+                                },
+                                .None => {
+                                    let synth = synthesize_local_model(model_id)
+                                    let (vo, co): (std.Option<bool>, std.Option<u64>) = if is_ollama_running() { detect_ollama_model_info(tag) } else { (.None, .None) }
+                                    let v = match vo { .Some(b) => b, .None => model_supports_vision_heuristic(model_id, tag, synth.name) }
+                                    let lc = match co { .Some(c) => c, .None => 0u64 }
+                                    (synth, v, lc)
                                 },
                             }
+                            let display_name = m_spec.name.clone()
+                            let ctx_bounds = compute_context_bounds(hw, m_spec, live_ctx)
+                            let eff_num_ctx = clamp_num_ctx(job_num_ctx, ctx_bounds)
                             if history_has_images(history) && !vision_ok {
                                 let err_v = "$display_name doesn't support images — only documents/text. Switch to a Vision model (like Gemma 3 12B) to attach images."
                                 let _ = reply_sink.send(TuiMsg.ChatReply {
@@ -4218,8 +4450,12 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                     text: err_v,
                                     session_id,
                                     title: "",
+                                    num_ctx: eff_num_ctx,
                                     saved_ok: false,
                                     saved_session: .None,
+                                    ctx_err_req: 0u64,
+                                    ctx_err_avail: 0u64,
+                                    ctx_bounds: .Some(ctx_bounds),
                                 })
                                 let _ = waker.wake()
                                 continue
@@ -4233,8 +4469,30 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                             let sys_prompt = build_system_prompt(eff_persona, job_soul)
                             let hydrated = rehydrate_attachments_for_ollama(att_dir, history)
                             let with_sys = apply_system_prompt(hydrated, sys_prompt)
-                            let (ok, reply) = ollama_chat_reply_result(tag, with_sys)
+                            let (ok, reply) = ollama_chat_reply_with_ctx(tag, with_sys, eff_num_ctx)
                             if !ok {
+                                let (is_ctx_err, req_tok, avail_tok) = parse_context_limit_error(reply)
+                                if is_ctx_err {
+                                    let eff_avail = if avail_tok > 0u64 { avail_tok } else if eff_num_ctx > 0u64 { eff_num_ctx } else { ctx_bounds.default_ctx }
+                                    let eff_req = if req_tok > 0u64 { req_tok } else { eff_avail + 2048u64 }
+                                    let friendly = "Message exceeded ${eff_avail}-token context memory (needed $eff_req). Use Left/Right to raise Context above."
+                                    send_desktop_notification_with_dir(has_gui, pdir, "Message exceeded context memory", "Needed $eff_req tokens (limit $eff_avail). Adjust Context with Ctrl+K.", true, false)
+                                    let _ = reply_sink.send(TuiMsg.ChatReply {
+                                        chat_gen,
+                                        ok: false,
+                                        text: friendly,
+                                        session_id,
+                                        title: "",
+                                        num_ctx: eff_num_ctx,
+                                        saved_ok: false,
+                                        saved_session: .None,
+                                        ctx_err_req: eff_req,
+                                        ctx_err_avail: eff_avail,
+                                        ctx_bounds: .Some(ctx_bounds),
+                                    })
+                                    let _ = waker.wake()
+                                    continue
+                                }
                                 send_desktop_notification_with_dir(has_gui, pdir, "Dhampir needs your attention", reply, true, false)
                                 let _ = reply_sink.send(TuiMsg.ChatReply {
                                     chat_gen,
@@ -4242,8 +4500,12 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                     text: reply,
                                     session_id,
                                     title: "",
+                                    num_ctx: eff_num_ctx,
                                     saved_ok: false,
                                     saved_session: .None,
+                                    ctx_err_req: 0u64,
+                                    ctx_err_avail: 0u64,
+                                    ctx_bounds: .Some(ctx_bounds),
                                 })
                                 let _ = waker.wake()
                                 continue
@@ -4276,6 +4538,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                 updated_at: ts,
                                 messages: full,
                                 persona: eff_persona,
+                                num_ctx: eff_num_ctx,
                             }
                             let saved_ok = save_session(dir, sess)
                             if saved_ok && soul_override {
@@ -4289,8 +4552,12 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                 text: reply,
                                 session_id: sid,
                                 title: eff_title,
+                                num_ctx: eff_num_ctx,
                                 saved_ok,
                                 saved_session: saved_opt,
+                                ctx_err_req: 0u64,
+                                ctx_err_avail: 0u64,
+                                ctx_bounds: .Some(ctx_bounds),
                             })
                             let _ = waker.wake()
                         },
@@ -4507,6 +4774,7 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
         chat_persona = state.chat_persona
         chat_soul_override = state.chat_soul_override
         chat_soul_md = state.chat_soul_md
+        chat_num_ctx = state.chat_num_ctx
         active_chat_gen = state.active_chat_gen
         chat_history = state.chat_history
         chat_scroll_y = state.chat_scroll_y
