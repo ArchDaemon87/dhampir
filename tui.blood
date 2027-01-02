@@ -1020,6 +1020,7 @@ fn draw_top_bar(s: TuiState, mut v: tui.View<TuiMsg>) {
     }) { mut v =>
         v.row(tui.Box { gap: 1u8, align: tui.Align.Center }) { mut v =>
             v.text("DHAMPIR", tui.TextOptions { foreground: t_accent(), bold: true })
+            v.text("v${dhampir_version()}", tui.TextOptions { foreground: t_gold() })
             nav_tab(mut v, "nav_m", "Models", s.screen == TuiScreen.Browse, TuiScreen.Browse)
             nav_tab(mut v, "nav_c", "Chat", s.screen == TuiScreen.Chat, TuiScreen.Chat)
             nav_tab(mut v, "nav_h", "History", s.screen == TuiScreen.History, TuiScreen.History)

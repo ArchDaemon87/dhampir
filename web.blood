@@ -49,6 +49,7 @@ pub struct WebModel {
 
 @derive(std.Json)
 pub struct WebState {
+    version: str,
     hardware: WebHardware,
     backends: WebBackends,
     models: std.Vec<WebModel>,
@@ -219,6 +220,7 @@ fn build_web_state() -> WebState needs { HardwareProbe, std.sys.Process, std.sys
     let needs_setup = needs_setup_attention(readiness)
     let setup_command = combined_setup_command(hw, bs)
     WebState {
+        version: dhampir_version(),
         hardware: WebHardware {
             ram_mb: hw.ram_mb,
             vram_mb: hw.vram_mb,
