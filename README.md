@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/language-Blood%200.0.21-db5472?style=flat-square" alt="Written in Blood 0.0.21" />
+  <img src="https://img.shields.io/badge/language-Blood%200.0.30-db5472?style=flat-square" alt="Written in Blood 0.0.30" />
   <img src="https://img.shields.io/badge/platform-Omarchy%20%2F%20Arch%20Linux-1e1e2e?style=flat-square" alt="Omarchy / Arch Linux" />
   <img src="https://img.shields.io/badge/UI-Gothic%20Web%20App%20%2B%20TUI%20%2B%20CLI-9e223e?style=flat-square" alt="Web UI, TUI, and CLI" />
   <img src="https://img.shields.io/badge/license-MIT-4ade80?style=flat-square" alt="MIT License" />
@@ -198,7 +198,7 @@ Installing the package automatically sets up everything needed for an optimal ou
 
 ### Requirements
 
-- [Blood](https://github.com/anomalyco/blood) (`0.0.21`)
+- [Blood](https://github.com/anomalyco/blood) (`0.0.30`)
 - Clang 16+
 - Linux x86-64 or arm64 (Omarchy primary target)
 - `curl` (for live Hugging Face Hub lookups)
@@ -209,7 +209,7 @@ Installing the package automatically sets up everything needed for an optimal ou
 
 ```sh
 bin/build      # Compiles native binary -> build/dhampir
-bin/test       # Runs blood check, blood test (26 tests), and build verification
+bin/test       # Runs blood check, blood test (35 tests), and build verification
 ```
 
 ### Manual Local Desktop Launcher Setup

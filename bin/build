@@ -6,8 +6,8 @@ cd "$root"
 
 mkdir -p "$root/build"
 
-# Fetch locked Blood packages only when the local package cache is missing.
-if [ ! -d "$root/.blood/pkgs" ]; then
+# Fetch locked Blood packages only when the user package cache is missing.
+if [ ! -d "${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs" ]; then
   blood pkg fetch
 fi
 

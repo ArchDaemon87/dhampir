@@ -502,7 +502,7 @@ pub layer DhampirWeb: http.App needs { HardwareProbe, std.sys.Process, std.sys.N
     fn handle(mut req: http.Request) -> http.Response {
         let rid = req.route_id()
         if rid == 1u32 || rid == 13u32 {
-            return http.Response.html(200u16, http.SafeHtml.raw_trusted(web_index_html()))
+            return http.Response.text(200u16, web_index_html()).with_content_type("text/html; charset=utf-8")
         }
         if rid == 2u32 {
             let file = match req.param(0u64) {

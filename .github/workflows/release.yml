@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build (e.g. v0.1.0-beta)"
+        description: "Release tag to build (e.g. v0.1.1)"
         required: true
-        default: "v0.1.0-beta"
+        default: "v0.1.1"
 
 permissions:
   contents: write
@@ -30,11 +30,11 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
-      - name: Install pinned Blood compiler (v0.0.21)
+      - name: Install pinned Blood compiler (v0.0.30)
         run: |
           mkdir -p /opt/blood
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
-          echo "d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c  /tmp/blood.tar.gz" | sha256sum -c -
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  /tmp/blood.tar.gz" | sha256sum -c -
           tar -xzf /tmp/blood.tar.gz -C /opt/blood
           rm -f /tmp/blood.tar.gz
           blood_bin="$(find /opt/blood -maxdepth 2 -name blood -type f | head -n 1)"
@@ -135,6 +135,7 @@ jobs:
             'ollama-rocm: GPU acceleration for AMD Radeon GPUs'
             'ollama-cuda: GPU acceleration for NVIDIA GPUs'
             'ollama-vulkan: GPU acceleration via Vulkan (Intel Arc & Vulkan GPUs)'
+            'poppler: PDF text extraction (pdftotext) for document attachments in chat'
           )
           install=dhampir.install
           options=('!debug' '!strip')
