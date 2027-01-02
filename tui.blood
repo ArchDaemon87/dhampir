@@ -39,6 +39,11 @@ pub enum WorkerJob {
         model_id: str,
         session_id: str,
     },
+    LoadChatModelInfo {
+        chat_gen: u64,
+        model_id: str,
+        tag: str,
+    },
     HfSearch {
         gen: u64,
         query: str,
@@ -106,6 +111,7 @@ pub enum TuiMsg {
     ChatSoulTemplate,
     ChatSoulReset,
     ChatSoulLoaded { chat_gen: u64, has_override: bool, soul_md: str },
+    ChatModelInfoLoaded { chat_gen: u64, vision_ok: bool, ctx_bounds: ContextBounds },
     CopyCode { text: str },
     CopiedCode { ok: bool },
     ToggleChatAttach,
@@ -1154,10 +1160,19 @@ fn open_chat_for_selected(mut s: TuiState) -> tui.Action {
             s.chat_input = ""
             s.chat_cursor = 0u64
             s.status_msg = ""
+            let mid_tag = match find_model(mid) {
+                .Some(m) => m.ollama_tag,
+                .None => mid.clone(),
+            }
             s.pending_jobs.push(WorkerJob.LoadChatSoul {
                 chat_gen: s.active_chat_gen,
-                model_id: mid,
+                model_id: mid.clone(),
                 session_id: "",
+            })
+            s.pending_jobs.push(WorkerJob.LoadChatModelInfo {
+                chat_gen: s.active_chat_gen,
+                model_id: mid,
+                tag: mid_tag,
             })
             tui.Action.Redraw
         },
@@ -1201,10 +1216,19 @@ fn resume_session_at(mut s: TuiState, index: u64) -> tui.Action {
             .Some(m) => compute_context_bounds(s.hw, m, 0u64),
             .None => compute_context_bounds(s.hw, synthesize_local_model(sess.model_id), 0u64),
         }
+        let sess_tag = match find_model(sess.model_id) {
+            .Some(m) => m.ollama_tag,
+            .None => sess.model_id.clone(),
+        }
         s.pending_jobs.push(WorkerJob.LoadChatSoul {
             chat_gen: s.active_chat_gen,
-            model_id: sess.model_id,
+            model_id: sess.model_id.clone(),
             session_id: sess.id,
+        })
+        s.pending_jobs.push(WorkerJob.LoadChatModelInfo {
+            chat_gen: s.active_chat_gen,
+            model_id: sess.model_id,
+            tag: sess_tag,
         })
         s.chat_history = sess.messages
         s.chat_input = ""
@@ -1353,7 +1377,12 @@ fn draw_browse_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                                     bold: true,
                                 })
                             }
-                            v.text("  $cat | ${r.model.origin_country} | $size | ${r.model.context_k}K", tui.TextOptions {
+                            let vis_tag = if model_supports_vision_heuristic(r.model.id, r.model.ollama_tag, r.model.name) {
+                                " | Vision+Docs"
+                            } else {
+                                ""
+                            }
+                            v.text("  $cat | ${r.model.origin_country} | $size | ${r.model.context_k}K$vis_tag", tui.TextOptions {
                                 foreground: t_muted(),
                                 dim: !is_sel,
                             })
@@ -1389,7 +1418,12 @@ fn draw_browse_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                             v.text("${m.name} (${m.params_label})", tui.TextOptions { foreground: t_text(), bold: true })
                             v.text(fit_label(sel.fit), tui.TextOptions { foreground: t_fit_color(sel.fit), bold: true })
                         }
-                        v.text("$cat  |  ~$size download  |  ${m.context_k}K context", tui.TextOptions { foreground: t_muted() })
+                        let cap_lbl = if model_supports_vision_heuristic(m.id, m.ollama_tag, m.name) {
+                            "Vision + Docs"
+                        } else {
+                            "Documents"
+                        }
+                        v.text("$cat  |  ~$size download  |  ${m.context_k}K context  |  $cap_lbl", tui.TextOptions { foreground: t_muted() })
                         v.text("Made by: ${m.creator} (${m.origin_country})", tui.TextOptions { foreground: t_text() })
                     }
 
@@ -1628,7 +1662,21 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     v.text("Left/Right: Adjust | Enter: Apply | Esc: Close", tui.TextOptions { foreground: t_muted() })
                 }
                 if s.chat_ctx_err_req > 0u64 {
-                    v.text("What happened: Your message + files needed ${s.chat_ctx_err_req} tokens (limit was ${s.chat_ctx_err_avail}). Ollama defaults to 4K to save GPU memory.", tui.TextOptions { foreground: t_text(), wrap: true })
+                    let rec_c = recommended_ctx_for_tokens(s.chat_ctx_err_req, b)
+                    let rec_k = rec_c / 1024u64
+                    let rec_z = context_zone(rec_c, b)
+                    let hw_verdict = if s.chat_ctx_err_req > max_c {
+                        "Hardware verdict: Safe cap (${cap_k}K) isn't enough for ${s.chat_ctx_err_req} tokens without risking freezes — use a workaround below."
+                    } else if rec_z == "green" {
+                        "Hardware verdict: Your ${s.hw.gpu_name} can safely handle ${rec_k}K in the GREEN (Full GPU) zone at fast speed!"
+                    } else if rec_z == "yellow" {
+                        "Hardware verdict: ${rec_k}K fits in the YELLOW (Tight VRAM) zone — close heavy apps for best speed."
+                    } else {
+                        "Hardware verdict: ${rec_k}K enters the RED (RAM Spillover) zone — usable, just slower."
+                    }
+                    v.text("What happened: Your message + files needed ${s.chat_ctx_err_req} tokens (limit was ${s.chat_ctx_err_avail}).", tui.TextOptions { foreground: t_text(), wrap: true })
+                    v.text("How it happened: Ollama starts at a small 4K default to save GPU memory; long chats & attached files (~1 token per 4 chars) fill it fast.", tui.TextOptions { foreground: t_muted(), wrap: true })
+                    v.text(hw_verdict, tui.TextOptions { foreground: z_col, bold: true, wrap: true })
                 } else {
                     v.text("Context is working memory (chat history + attached files + reply). Higher remembers more but uses more VRAM/RAM.", tui.TextOptions { foreground: t_muted(), wrap: true })
                 }
@@ -1641,6 +1689,7 @@ fn draw_chat_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     "RED (Spills into System RAM): Exceeds GPU VRAM — noticeably slower replies & heavy RAM use. Hard-capped at ${cap_k}K to protect your PC."
                 }
                 v.text(z_warn, tui.TextOptions { foreground: z_col, wrap: true })
+                v.text("Other ways around a limit: 1) New Chat (clears old messages)  2) Trim/split large files  3) Switch to a smaller model", tui.TextOptions { foreground: t_muted(), wrap: true })
                 v.row(tui.Box { gap: 1u8 }) { mut v =>
                     action_pill(mut v, "btn_ctx_dec", "-4K (Left)", false, TuiMsg.StepChatCtx { delta: -4096i64 })
                     action_pill(mut v, "btn_ctx_inc", "+4K (Right)", false, TuiMsg.StepChatCtx { delta: 4096i64 })
@@ -2162,10 +2211,25 @@ fn draw_check_screen(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                         v.text("  [${chip.tok}] (${chip.kind}) - ${chip.desc}", tui.TextOptions { foreground: t_text(), wrap: true })
                     }
 
-                    v.text("GGUF FILES FOUND ($fcount) — pick ONE Main Model and press Enter to install (add-ons are optional/auto-handled)", tui.TextOptions { foreground: t_gold(), bold: true, wrap: true })
+                    v.text("GGUF FILES FOUND ($fcount)", tui.TextOptions { foreground: t_gold(), bold: true })
                     let pref_idx = preferred_standalone_index(rep.files)
+                    let saw_main_hdr = false
+                    let saw_addon_hdr = false
                     let i: u64 = 0u64
                     for f in rep.files {
+                        let is_addon = f.is_vision || f.is_adapter || f.is_draft
+                        if !is_addon && !saw_main_hdr {
+                            saw_main_hdr = true
+                            let hdr = if f.shard_total > 0u64 {
+                                "SPLIT MODEL FILES (Multi-Part — use Install Commands below)"
+                            } else {
+                                "MAIN MODEL DOWNLOADS — PICK ONE TO INSTALL (Enter)"
+                            }
+                            v.text(hdr, tui.TextOptions { foreground: t_accent(), bold: true, wrap: true })
+                        } else if is_addon && !saw_addon_hdr {
+                            saw_addon_hdr = true
+                            v.text("OPTIONAL ADD-ONS & EXTRAS — NO SEPARATE INSTALL NEEDED", tui.TextOptions { foreground: t_gold(), bold: true, wrap: true })
+                        }
                         let is_sel = i == sel_f
                         let is_rec = match pref_idx {
                             .Some(pi) => pi == i,
@@ -2919,6 +2983,13 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             }
             tui.Action.Redraw
         },
+        TuiMsg.ChatModelInfoLoaded { chat_gen, vision_ok, ctx_bounds } => {
+            if chat_gen == s.active_chat_gen {
+                s.chat_vision_ok = vision_ok
+                s.chat_ctx_bounds = ctx_bounds
+            }
+            tui.Action.Redraw
+        },
         TuiMsg.CopyCode { text } => {
             s.pending_jobs.push(WorkerJob.CopyClipboard { text })
             s.status_msg = "Copying code block..."
@@ -2962,6 +3033,7 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
         },
         TuiMsg.AttachmentLoaded { chat_gen, ok, msg, att } => {
             if chat_gen == s.active_chat_gen {
+                let final_msg = msg.clone()
                 if ok {
                     if att is .Some(a) {
                         if s.chat_pending_atts.len() < 6u64 {
@@ -2970,9 +3042,26 @@ fn on_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                     }
                     s.chat_attach_editing = false
                     s.chat_attach_path = ""
+                    // Proactive token heads-up when staged docs exceed current context limit
+                    let chars: u64 = s.chat_input.len()
+                    for m in s.chat_history {
+                        chars = chars + m.content.len() + 24u64
+                        for pa in m.attachments {
+                            if pa.kind == "document" { chars = chars + pa.text.len() + 60u64 }
+                        }
+                    }
+                    for pa in s.chat_pending_atts {
+                        if pa.kind == "document" { chars = chars + pa.text.len() + 60u64 }
+                    }
+                    let est_tok = chars / 4u64
+                    let cur_ctx = if s.chat_num_ctx > 0u64 { s.chat_num_ctx } else { s.chat_ctx_bounds.default_ctx }
+                    if est_tok > cur_ctx && s.chat_ctx_bounds.safe_max_ctx > cur_ctx {
+                        let rec_k = recommended_ctx_for_tokens(est_tok, s.chat_ctx_bounds) / 1024u64
+                        final_msg = "$msg (Heads up: ~$est_tok tokens staged > ${cur_ctx / 1024u64}K Context — press Ctrl+K to raise to ${rec_k}K)"
+                    }
                 }
-                if s.screen == TuiScreen.Chat && !msg.is_empty() {
-                    s.status_msg = msg
+                if s.screen == TuiScreen.Chat && !final_msg.is_empty() {
+                    s.status_msg = final_msg
                 }
             }
             tui.Action.Redraw
@@ -4580,6 +4669,30 @@ pub fn run_tui() -> u8 needs { HardwareProbe, std.sys.Process, std.sys.Net, std.
                                 chat_gen,
                                 has_override: ho,
                                 soul_md: sm,
+                            })
+                            let _ = waker.wake()
+                        },
+                        WorkerJob.LoadChatModelInfo { chat_gen, model_id, tag } => {
+                            let (m_spec, v_ok, l_ctx) = match find_model(model_id) {
+                                .Some(m) => {
+                                    let (vo, co): (std.Option<bool>, std.Option<u64>) = if is_ollama_running() { detect_ollama_model_info(m.ollama_tag) } else { (.None, .None) }
+                                    let v = match vo { .Some(b) => b, .None => model_supports_vision_heuristic(m.id, m.ollama_tag, m.name) }
+                                    let lc = match co { .Some(c) => c, .None => 0u64 }
+                                    (m, v, lc)
+                                },
+                                .None => {
+                                    let synth = synthesize_local_model(model_id)
+                                    let (vo, co): (std.Option<bool>, std.Option<u64>) = if is_ollama_running() { detect_ollama_model_info(tag) } else { (.None, .None) }
+                                    let v = match vo { .Some(b) => b, .None => model_supports_vision_heuristic(model_id, tag, synth.name) }
+                                    let lc = match co { .Some(c) => c, .None => 0u64 }
+                                    (synth, v, lc)
+                                },
+                            }
+                            let cb = compute_context_bounds(hw, m_spec, l_ctx)
+                            let _ = reply_sink.send(TuiMsg.ChatModelInfoLoaded {
+                                chat_gen,
+                                vision_ok: v_ok,
+                                ctx_bounds: cb,
                             })
                             let _ = waker.wake()
                         },

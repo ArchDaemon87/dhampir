@@ -77,10 +77,11 @@ Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) sh
 - **Unified local model detection:** Finds models installed via **Ollama** (both live `/api/tags` and on-disk manifests in `~/.ollama/models/manifests/` even when `ollama serve` isn't running) as well as **LM Studio / Hermes** (`~/.lmstudio/models/` and `~/.cache/lm-studio/models/`), automatically surfacing custom non-catalog local models under **Installed**.
 - **Safe model removal:** Delete installed Ollama or LM Studio models directly from the **Models** screen with an explicit permanent-delete confirmation dialog and live drive-space refresh.
 
-### 2. Built-In Private Chat & Auto-Saved History
+### 2. Built-In Private Chat, Attachments, Context Slider & Auto-Saved History
 - **Seamless local runtime:** Automatically starts `ollama serve` in the background when needed and streams model pulls with a crimson-rose progress bar and percentage.
-- **Auto-saving shared history:** Conversations save atomically to `$XDG_DATA_HOME/dhampir/chats/` and can be resumed or permanently deleted (with confirmation modal) from either the Web UI or TUI.
-- **Ergonomic chat UX:** Per-chat style switcher, gothic speaker headers, full cursor editing (`Left`/`Right`/`Home`/`End`/`Delete`), bracketed paste, Unicode support, and smooth scrolling.
+- **Image & document attachments (Web UI & TUI):** Automatically detects multimodal vision models via Ollama `/api/show` (`Vision + Docs` vs `Documents`). Attach or drag-and-drop images (`PNG`, `JPG`, `WebP`, `GIF`, `BMP`), paste screenshots (`Ctrl+V`), or attach documents (`PDF` via `pdftotext`, `DOCX`/`ODT`/`RTF`, Markdown, CSV, JSON, logs, and source code) in Web UI or TUI (`Ctrl+A` / `Ctrl+F`).
+- **Hardware-safe Context Memory slider (`Context: 4K` / `Ctrl+K`):** Explains context-limit errors in plain English (what happened, why, and whether your hardware can safely go higher), provides a color-coded **Green (Full GPU) → Yellow (Tight VRAM) → Red (RAM Spillover)** slider with a hard safety cap so you can't freeze your PC, and offers 1-click **Apply & Retry**.
+- **Rich chat formatting & session controls:** Roleplay `*action*` italic styling, GitHub-style dark code blocks with syntax highlighting and one-click Copy, inline per-chat `SOUL.md` editor (`Ctrl+O`), custom chat naming & renaming (`Ctrl+N` / `r`), per-chat style switcher, and auto-saving shared history (`$XDG_DATA_HOME/dhampir/chats/`).
 
 ### 3. 3-Level Personality & `SOUL.md` Engine
 - **20 built-in conversation presets:** `Default`, `Helpful`, `Concise`, `Blunt`, `Technical`, `Creative`, `Teacher`, `Kawaii`, `Catgirl`, `Flirty`, `Tsundere`, `Sardonic`, `Lover`, `Pirate`, `Shakespeare`, `Surfer`, `Noir`, `Uwu`, `Philosopher`, and `Hype`.
@@ -91,7 +92,7 @@ Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) sh
 
 ### 4. Live Hugging Face Hub, "Will this run?", & Model Name Wiki
 - **Live Hugging Face Hub search:** Browse and search thousands of community GGUF models with automatic plain-English summaries and estimated hardware fit badges.
-- **"Will this run?" social-link checker:** Paste any Hugging Face link (from X/Twitter, Reddit, Discord, or YouTube) to inspect real GGUF file sizes against your GPU/RAM, automatically flag vision (`mmproj`) add-ons, draft add-ons, and multi-part shards, decode every token in the filename, and install standalone files directly with friendly error explanations.
+- **"Will this run?" social-link checker:** Paste any Hugging Face link (from X/Twitter, Reddit, Discord, or YouTube) to inspect real GGUF file sizes against your GPU/RAM, clearly separate **Main Model Downloads (Pick One)** from **Optional Add-ons & Extras** (vision `mmproj`, LoRA adapters, `MTP`/`dflash` draft helpers, and multi-part shards), label every compression format (`Q4_K_M`, `Q8_0`, etc.) in plain English, and install standalone files directly.
 - **Interactive Model Name Wiki:** Paste any cryptic name (`gemma-4-12B-it-heretic-GGUF`, `Qwen4-35B-A3B-IQ4_XS`, `DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF`) to break every part into plain English alongside a beginner glossary.
 
 ### 5. Desktop-Pet Daphne & Native Omarchy Integration
@@ -106,7 +107,7 @@ Both the **TUI** (`dhampir`) and the **Gothic Castle Web UI** (`dhampir web`) sh
 Dhampir was built to put the **[Blood](https://github.com/anomalyco/blood)** programming language through a real-world desktop application workload (**~95.5% Blood** across 12,700+ lines of `.blood` source, alongside an optional PyGObject tray helper):
 
 - **Single native binary, zero JS runtime bloat:** One compiled Blood executable (~1.5 MB) drives the CLI, full-screen TUI (`pkg/tui`), and local HTTP server (`pkg/http`) with instant startup and tiny memory overhead.
-- **Typed Algebraic Effects (`service` / `layer` / `provide`):** Every external capability — hardware probing (`HardwareProbe`), filesystem (`std.sys.Fs`), sockets (`std.sys.Net`), subprocesses (`std.sys.Process`), environment (`std.sys.Env`), and clock (`std.sys.Clock`) — is declared explicitly in function signatures via `needs { ... }`. The test suite swaps real OS layers for deterministic mock layers (`FakeLaptop8GB`, `std.sys.MemFs`) to run all 26 unit tests completely offline without touching disk.
+- **Typed Algebraic Effects (`service` / `layer` / `provide`):** Every external capability — hardware probing (`HardwareProbe`), filesystem (`std.sys.Fs`), sockets (`std.sys.Net`), subprocesses (`std.sys.Process`), environment (`std.sys.Env`), and clock (`std.sys.Clock`) — is declared explicitly in function signatures via `needs { ... }`. The test suite swaps real OS layers for deterministic mock layers (`FakeLaptop8GB`, `std.sys.MemFs`) to run all 35 unit tests completely offline without touching disk.
 - **Structured Concurrency (`scope`, `fork`, `Channel`, `WakeChannel`):** The TUI isolates blocking work (Ollama inference, Hugging Face API fetches, scoped persona disk I/O) on a dedicated background worker inside a lexical `scope`. Results arrive over typed channels and wake the terminal event loop via `terminal.WakeChannel`, keeping input, scrolling, and rendering responsive.
 - **Pure-Blood HTTP/1.1 & Streaming NDJSON Client:** Ollama chat and pull progress communicate directly over `std.sys.Net` TCP sockets with custom HTTP header splitting, chunked transfer decoding, streaming NDJSON progress parsing, and full UTF-16 surrogate-pair JSON unescaping.
 - **Atomic Persistence & Deterministic Scoped Keys:** Chat sessions and `SOUL.md` files are written via `std.sys.Fs.write_atomic` (temp-file + rename) to prevent partial writes. Per-model persona directories use a filesystem-safe slug combined with a 64-bit FNV-1a hash (`persona_model_key`) so arbitrary Hugging Face/Ollama IDs containing `/`, `:`, or `.` never collide or traverse paths.
@@ -118,6 +119,7 @@ Dhampir was built to put the **[Blood](https://github.com/anomalyco/blood)** pro
 | --- | --- |
 | [`main.blood`](main.blood) | CLI entrypoint, subcommand routing (`scan`, `browse`, `search`, `info`, `install`, `run`, `web`), and top-level effect wiring |
 | [`hardware.blood`](hardware.blood) | `HardwareProbe` effect, CPU/RAM/GPU VRAM/unified-memory & `df -Pk` drive-space detection |
+| [`attachments.blood`](attachments.blood) | Image base64 persistence/rehydration, PDF/DOCX/ODT/RTF/text extraction, and desktop file picker helpers |
 | [`catalog.blood`](catalog.blood) | Curated model catalog with creator/origin transparency and dynamic synthesis of non-catalog local models |
 | [`matcher.blood`](matcher.blood) | Plain-English hardware fit scoring (`GreatFit` → `TooLarge`) and sorting engine |
 | [`installer.blood`](installer.blood) | Pure-Blood Ollama socket client, on-disk Ollama manifest & LM Studio GGUF scanner, streaming downloads, safe model deletion |
@@ -177,8 +179,8 @@ dhampir --version                      # Show version
 Pre-built Arch Linux packages (`.pkg.tar.zst`) are automatically built and tested on Arch Linux for every release on the **[GitHub Releases](https://github.com/ArchDaemon87/dhampir/releases)** page — no Blood compiler or manual file copying needed:
 
 ```sh
-curl -fLO https://github.com/ArchDaemon87/dhampir/releases/download/v0.1.0-beta/dhampir-0.1.0beta-1-x86_64.pkg.tar.zst
-sudo pacman -U ./dhampir-0.1.0beta-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/ArchDaemon87/dhampir/releases/download/v0.1.1/dhampir-0.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dhampir-0.1.1-1-x86_64.pkg.tar.zst
 ```
 
 Installing the package automatically sets up everything needed for an optimal out-of-the-box experience:
